@@ -10,7 +10,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 import numpy as np
 from mtasm.config import Params
-from mtasm.core.model import AsmGraph, Edge, Node
+from mtasm.model import AsmGraph, Edge, Node
 from mtasm.sdbg.syncmer import sketch_many
 
 _M = np.uint64(0x9E3779B97F4A7C15 | 1)

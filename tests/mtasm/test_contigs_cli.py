@@ -8,7 +8,7 @@ from mtasm.cli import main
 from mtasm.config import Params
 from mtasm.contigs import load
 from mtasm.core import canon, genes, paths
-from mtasm.core.model import GeneHit
+from mtasm.model import GeneHit
 from mtasm.io.fastx import read_fastx
 
 MARK = "ATGCGTACCGGTTAGCATCGATCGGCTAAGCTTGCA"          # a record containing this "carries cox1"

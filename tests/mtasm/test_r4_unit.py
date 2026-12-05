@@ -3,7 +3,7 @@ import json
 from types import SimpleNamespace
 import pytest
 from mtasm.config import Params
-from mtasm.core.model import AsmGraph, Edge, Node
+from mtasm.model import AsmGraph, Edge, Node
 from mtasm.export.writer import _copy_graph_file
 from mtasm.io.gfa import write_gfa
 from mtasm.pipeline import Run, cleanup_work

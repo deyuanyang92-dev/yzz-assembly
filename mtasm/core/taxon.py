@@ -10,7 +10,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from .genes import db_dir, run_diamond
-from .model import TaxonVote
+from ..model import TaxonVote
 from ..config import Params
 
 

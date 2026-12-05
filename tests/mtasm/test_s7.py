@@ -4,7 +4,7 @@ from dataclasses import replace
 import pytest
 from mtasm.config import Params
 from mtasm.core import canon as cn, decide as dc, paths, polish as pl
-from mtasm.core.model import CircEvidence, GeneHit, PathCand, Replicon
+from mtasm.model import CircEvidence, GeneHit, PathCand, Replicon
 from mtasm.core.paths import RepliconSet
 from mtasm.io.fastx import read_fastx
 import simulate

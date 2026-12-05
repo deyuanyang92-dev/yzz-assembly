@@ -7,6 +7,7 @@ from mtasm import profile as prof, tools
 from mtasm.config import Params
 from mtasm.core import genes, taxon
 from mtasm.io.fastx import read_fastx, write_fasta
+from mtasm.io.gfa import parse_gfa_unitigs  # noqa: F401  (moved to io/gfa.py; kept here for compatibility)
 from mtasm.reads import sample as smp
 
 
@@ -24,22 +25,6 @@ class SeedResult:
     mode: str = "syncasm"
     subset_frac: float = 1.0       # fraction of reads syncasm saw (syncasm_max_bases hash subset)
     subset_fallback: str = ""      # subset verdict (foreign_only | not_found) that triggered the full-read re-run
-
-
-def parse_gfa_unitigs(gfa) -> list:
-    """[(name, seq, kc)] from S lines (KC:i: tag; 0 when absent)."""
-    out = []
-    with open(gfa) as f:
-        for l in f:
-            if l[0] != "S":
-                continue
-            t = l.rstrip("\n").split("\t")
-            kc = 0
-            for x in t[3:]:
-                if x.startswith("KC:i:"):
-                    kc = int(x[5:])
-            out.append((t[1], t[2], kc))
-    return out
 
 
 def select_unitigs(uts: list, min_len: int, min_kc_per_bp: float) -> list:

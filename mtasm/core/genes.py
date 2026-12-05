@@ -9,7 +9,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from .model import GeneHit
+from ..model import GeneHit
 from .. import tools
 from ..config import Params
 

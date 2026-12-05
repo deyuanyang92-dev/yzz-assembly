@@ -12,7 +12,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 import numpy as np
 from mtasm.config import Params
-from mtasm.core.copynum import cp6_verdict, estimate_copy
+from mtasm.copynum import cp6_verdict, estimate_copy
 from mtasm.io.fastx import revcomp
 
 # H3 (DESIGN_GFA_AND_GRAPH.md §7.2.2; default on by §7.5 ruling 6): a closed walk that folds back onto the same unitig

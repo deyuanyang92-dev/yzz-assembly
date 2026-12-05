@@ -11,8 +11,8 @@ from __future__ import annotations
 from collections import defaultdict
 from mtasm.config import Params
 from mtasm.core import circ
-from mtasm.core.copynum import propagate_copy, weighted_median
-from mtasm.core.model import PathCand
+from mtasm.copynum import propagate_copy, weighted_median
+from mtasm.model import PathCand
 from mtasm.io.fastx import revcomp
 
 # Module constants (§3.1: not in Params, the stage hash stays unchanged; Step 6 may move them).

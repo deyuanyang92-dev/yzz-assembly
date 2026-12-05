@@ -123,7 +123,11 @@ def run(cmd, log=None, threads: int | None = None, timeout: int | None = None,
     return cp
 
 
-def version(name: str, timeout: int = 30) -> str | None:
+def version(name: str, timeout: int | None = None) -> str | None:
+    """Tool version string; timeout defaults to Params.subproc_version_timeout."""
+    if timeout is None:
+        from mtasm.config import Params
+        timeout = Params().subproc_version_timeout
     spec = TOOLS.get(name) or OPTIONAL.get(name)
     exe = find(name)
     if exe is None or spec is None:

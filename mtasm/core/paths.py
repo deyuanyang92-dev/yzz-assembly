@@ -14,7 +14,7 @@ import numpy as np
 from mtasm.config import Params
 from mtasm.core import circ
 from mtasm.core.genes import locate_genes, summarize
-from mtasm.core.model import PathCand, Replicon
+from mtasm.model import PathCand, Replicon
 from mtasm.core.repcheck import repeat_check
 from mtasm.io.fastx import revcomp, write_fasta
 from mtasm.io.paf import parse_cs

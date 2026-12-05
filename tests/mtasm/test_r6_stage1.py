@@ -7,7 +7,7 @@ from mtasm.config import Params, preset
 from mtasm.contigs import screen
 from mtasm.core import circ, decide, graphcand
 from mtasm.core.graphcand import candidates_from_graph, collapse_bubbles
-from mtasm.core.model import AsmGraph, Edge, GeneHit, Node, PathCand, Replicon
+from mtasm.model import AsmGraph, Edge, GeneHit, Node, PathCand, Replicon
 from mtasm.core.paths import RepliconSet
 from mtasm.export import status as stt
 

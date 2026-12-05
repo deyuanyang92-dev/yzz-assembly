@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 from mtasm.config import Params
 from mtasm.core import circ, paths
-from mtasm.core.model import PathCand
+from mtasm.model import PathCand
 from mtasm.core.repcheck import repeat_check
 from mtasm.io.fastx import read_fastx
 from mtasm.sdbg.graph import assemble

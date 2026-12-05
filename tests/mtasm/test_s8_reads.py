@@ -197,7 +197,7 @@ def test_pipeline_max_cpu_sec_resource_limit(fixtures_dir, tmp_path):
 
 
 def test_seed_foreign_only_path(tmp_path, monkeypatch):
-    from mtasm.core.model import TaxonVote
+    from mtasm.model import TaxonVote
     gfa = tmp_path / "sa.utg.gfa"
     def fake_run(cmd, **kw):
         (tmp_path / "w").mkdir(exist_ok=True)

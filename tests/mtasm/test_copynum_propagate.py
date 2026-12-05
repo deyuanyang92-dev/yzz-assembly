@@ -1,7 +1,7 @@
 """DESIGN_GFA §7.1.6: copynum.propagate_copy (flow conservation) and cp6_verdict (§7.5 fix 3)."""
 import random
 from mtasm.config import Params
-from mtasm.core.copynum import cp6_verdict, estimate_copy, propagate_copy
+from mtasm.copynum import cp6_verdict, estimate_copy, propagate_copy
 
 
 def _succ(edges):

@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mtasm"
+dynamic = ["version"]
+description = "mitochondrial genome assembler / extractor (A: reads, B: contigs)"
+readme = "README.md"
+requires-python = ">=3.8"
+dependencies = ["numpy", "biopython"]
+
+[project.scripts]
+mtasm = "mtasm.cli:main"
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.packages.find]
+include = ["mtasm*"]
+
+[tool.setuptools.package-data]
+"mtasm.reads" = ["mtasm_sample.c"]
+
+[tool.setuptools.dynamic]
+version = {attr = "mtasm.__version__"}

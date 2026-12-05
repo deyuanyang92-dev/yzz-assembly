@@ -60,6 +60,12 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--gencode", type=int, default=None)
     e.add_argument("-t", "--threads", type=int, default=None)
 
+    t = sub.add_parser("table", help="one TSV row per run directory, read from status.json")
+    t.add_argument("rundirs", nargs="+", metavar="RUN_DIR")
+    t.add_argument("--fields", default=None, help="comma-separated fields (a.b = nested key; lengths / depths = per replicon); default set if omitted")
+    t.add_argument("--header", action="store_true", help="print a header line")
+    t.add_argument("--strict", action="store_true", help="exit 2 when a run directory has no readable status.json")
+
     d = sub.add_parser("doctor", help="list external programs and versions")
     d.add_argument("--json", action="store_true")
     return ap
@@ -81,6 +87,9 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     if args.cmd == "doctor":
         return cmd_doctor(args)
+    if args.cmd == "table":
+        from .table import table
+        return table(args.rundirs, args.fields.split(",") if args.fields else None, args.header, args.strict)
     if args.cmd == "reads":
         from . import pipeline
         from .config import preset

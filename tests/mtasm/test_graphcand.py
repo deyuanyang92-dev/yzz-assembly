@@ -4,7 +4,7 @@ from mtasm.config import Params
 from mtasm.contigs import screen
 from mtasm.core import graphcand
 from mtasm.core.graphcand import candidates_from_graph
-from mtasm.core.model import AsmGraph, Edge, GeneHit, Node
+from mtasm.model import AsmGraph, Edge, GeneHit, Node
 
 
 def _rs(n, seed):

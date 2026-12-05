@@ -2,7 +2,7 @@
 import random
 from mtasm.config import Params
 from mtasm.core import paths
-from mtasm.core.model import AsmGraph, Edge, Node, PathCand
+from mtasm.model import AsmGraph, Edge, Node, PathCand
 from mtasm.io.fastx import revcomp
 from mtasm.io.gfa import parse_gfa, write_gfa
 

@@ -4,7 +4,7 @@ mito.paths.tsv (same columns as the sdbg export). utg.gfa = a copy of the input 
 from __future__ import annotations
 import shutil
 from pathlib import Path
-from mtasm.core.model import AsmGraph
+from mtasm.model import AsmGraph
 from mtasm.io.gfa import write_gfa
 from mtasm.sdbg.graph import CL_MT, CL_OFFPATH, CL_REPEAT, path_in_graph, write_paths_tsv
 

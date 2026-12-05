@@ -11,13 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from mtasm.config import Params
 from mtasm.core import genes
-from mtasm.io.fastx import write_fasta
-
-_COMP = str.maketrans("ACGTNacgtn", "TGCANtgcan")
-
-
-def revcomp(s: str) -> str:
-    return s.translate(_COMP)[::-1]
+from mtasm.io.fastx import revcomp, write_fasta  # noqa: F401  (revcomp lives in io/fastx.py; re-exported here)
 
 
 @dataclass

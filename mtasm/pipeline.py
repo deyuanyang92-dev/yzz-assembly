@@ -2,6 +2,7 @@
 Resumable: work/<stage>/.done (Stage). The core stage's result is stored as work/core/result.json so export can be redone
 without recomputation. Only clean terminal states exit 0; an internal failure writes status=error and exits 3."""
 from __future__ import annotations
+import dataclasses
 import json
 import os
 import sys
@@ -270,8 +271,9 @@ def _export(run: Run, res: dict, rec: dict | None, mode: str):
 
 
 def run_export(outdir, annotate: str | None = None, prefix: str | None = None, taxon: str | None = None,
-               gencode: int | None = None, threads: int | None = None) -> int:
-    """mtasm export OUT: redo the export stage of a finished run (e.g. with another annotation engine)."""
+               gencode: int | None = None, threads: int | None = None, p: Params | None = None) -> int:
+    """mtasm export OUT: redo the export stage of a finished run (e.g. with another annotation engine).
+    p: base Params (None -> Params() built from the run's saved taxon / gencode / threads)."""
     out = Path(outdir)
     sj, cj = out / "status.json", out / "work" / "core" / "result.json"
     if not sj.exists() or not cj.exists():
@@ -279,7 +281,10 @@ def run_export(outdir, annotate: str | None = None, prefix: str | None = None, t
         return 2
     old = json.loads(sj.read_text())
     op = old.get("params", {})
-    p = Params(taxon=taxon or op.get("taxon"), gencode=gencode or op.get("gencode", 5), threads=threads or op.get("threads", 4))
+    if p is None:
+        p = Params(taxon=taxon or op.get("taxon"), gencode=gencode or op.get("gencode", 5), threads=threads or op.get("threads", 4))
+    else:
+        p = dataclasses.replace(p, **{k: v for k, v in (("taxon", taxon), ("gencode", gencode), ("threads", threads)) if v is not None})
     run = Run(out, p, True, prefix or old.get("prefix") or out.name)
     run.status = {k: v for k, v in old.items() if k not in ("replicons", "annotation", "fallbacks", "outputs", "exit_code", "warnings")}
     rj = out / "work" / "recruit" / "recruit.json"
@@ -317,8 +322,9 @@ def default_prefix(path) -> str:
     return stem or "mt"
 
 
-def run_reads(inputs, outdir, p: Params, resume=False, keep_work=False, keep: int = 1, prefix=None, assembler="sdbg", seed_mode="syncasm",
+def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=False, keep: int = 1, prefix=None, assembler="sdbg", seed_mode="syncasm",
               annotate="fast", profile=False) -> int:
+    p = p if p is not None else Params()
     if assembler == "flye":
         from mtasm.asm import flye as fl
         if not fl.available():                       # clear error before any work (Step 4: flye path implemented)
@@ -577,10 +583,11 @@ def _core_graph(run: Run, g, contigs: dict | None, reads, outjson: Path, utg_src
     atomic_write(outjson, json.dumps(res, default=str))
 
 
-def run_contigs(inp, outdir, p: Params, reads=None, resume=False, keep_work=False, keep: int = 1, prefix=None, annotate="mitom",
+def run_contigs(inp, outdir, p: Params | None = None, reads=None, resume=False, keep_work=False, keep: int = 1, prefix=None, annotate="mitom",
                 profile=False) -> int:
     """mtasm contigs -i <gfa|fasta> [--reads ...] -o OUT (function B, DESIGN_GFA §3.6). Without reads graph rings are not
     read-verified (evidence circ_evidence=graph_only) and repeats are never guessed (unresolved_part, repeat_conflict)."""
+    p = p if p is not None else Params()
     from mtasm.contigs.load import InputError, load_input
     inp = str(inp)
     reads = [str(x) for x in reads] if reads else None

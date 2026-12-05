@@ -3,7 +3,7 @@ import random
 from mtasm.config import Params
 from mtasm.core.circ import circularize, inverted_terminal
 from mtasm.core.graphcand import candidates_from_graph
-from mtasm.core.model import AsmGraph, Edge, GeneHit, Node
+from mtasm.model import AsmGraph, Edge, GeneHit, Node
 from mtasm.io.fastx import revcomp
 from mtasm.io.gfa import parse_gfa
 from mtasm.sdbg.thread import resolve_walks

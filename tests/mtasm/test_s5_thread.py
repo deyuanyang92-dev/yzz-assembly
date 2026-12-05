@@ -2,7 +2,7 @@
 import os
 import pytest
 from mtasm.config import Params
-from mtasm.core.copynum import estimate_copy, weighted_median
+from mtasm.copynum import estimate_copy, weighted_median
 from mtasm.io.fastx import read_fastx, revcomp
 from mtasm.sdbg.graph import assemble
 from mtasm.sdbg.thread import resolve_walks, thread_assembly, thread_component, count_triples

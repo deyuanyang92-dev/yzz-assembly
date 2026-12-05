@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections import defaultdict
 from pathlib import Path
 from mtasm.config import Params
-from mtasm.core.copynum import weighted_median
+from mtasm.copynum import weighted_median
 from mtasm.core.graphcand import (GRAPH_MAX_HOPS, GRAPH_NEIGHBOUR_DEPTH_FRAC, SCREEN_DEPTH_MULT, SCREEN_FIRST_MAX_LEN,
                                   SCREEN_MAX_BASES, SCREEN_MIN_NODE, SCREEN_SMALL_BUDGET, SCREEN_SMALL_COMP_BASES,
                                   SCREEN_SMALL_DEPTH_FRAC)

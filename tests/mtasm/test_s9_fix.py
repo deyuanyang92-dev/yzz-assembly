@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 from mtasm.config import Params
 from mtasm.core import canon, paths
-from mtasm.core.model import GeneHit, PathCand
+from mtasm.model import GeneHit, PathCand
 
 P = Params()
 

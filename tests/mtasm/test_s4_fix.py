@@ -271,7 +271,7 @@ def _snv_haplotype(rng, n_major=70, n_minor=26):
 def test_snv_haplotype_collapsed_and_reported():
     """A 27% SNV haplotype (arm depth ratio ~0.4) is one molecule: one ring, and the SNVs reach variants (freq 0.15-0.40)."""
     from mtasm.core import paths
-    from mtasm.core.model import GeneHit
+    from mtasm.model import GeneHit
     from mtasm.sdbg import thread as th
     rng = random.Random(61)
     g, sites, reads = _snv_haplotype(rng)

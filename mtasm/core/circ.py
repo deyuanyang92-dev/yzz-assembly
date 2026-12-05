@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 from mtasm import tools
 from mtasm.config import Params
-from mtasm.core.model import CircEvidence
+from mtasm.model import CircEvidence
 from mtasm.io.fastx import read_fastx, revcomp, write_fasta
 from mtasm.io.paf import Paf, read_paf
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import re
 
-from ..core.model import AsmGraph, Edge, Node
+from ..model import AsmGraph, Edge, Node
 
 _CIG = re.compile(r"(\d+)([MIDNSHP=X])")
 _HIFIASM_C = re.compile(r"^([pahu]tg|ctg)\d+c$")   # utg/ptg/atg/htg + old ctg; trailing c = circular
@@ -144,3 +144,19 @@ def write_gfa(graph: AsmGraph, path, seqs: dict | None = None, paths: list | Non
         fh.write("\n".join(lines) + "\n")
     os.replace(tmp, path)
     return {"segments": len(graph.nodes), "links": nl, "paths": len(paths or []), "bases": bases}
+
+
+def parse_gfa_unitigs(gfa) -> list:
+    """[(name, seq, kc)] from S lines (KC:i: tag; 0 when absent)."""
+    out = []
+    with open(gfa) as f:
+        for l in f:
+            if l[0] != "S":
+                continue
+            t = l.rstrip("\n").split("\t")
+            kc = 0
+            for x in t[3:]:
+                if x.startswith("KC:i:"):
+                    kc = int(x[5:])
+            out.append((t[1], t[2], kc))
+    return out
