@@ -110,6 +110,7 @@ def export_run(out, prefix: str, p: Params, res: dict, run_status: dict, rec: di
     out = Path(out)
     pre = prefix
     reps = res["replicons"]
+    no_reads = stt.no_reads_run(run_status)
     circles = [r for r in reps if r["verdict"] == "circle"]
     partial = [r for r in reps if r["verdict"] == "partial"]
     for d in ("mt_circles", "mtgenes", "graph"):
@@ -126,7 +127,7 @@ def export_run(out, prefix: str, p: Params, res: dict, run_status: dict, rec: di
         name = f"{pre}_mt_circle_{i}"
         gc = stt.gene_text(r["gene_completeness"])
         hdr = (f"{name} circular=yes length={r['length']} depth={r['depth']} rel_copy={r['rel_copy']} "
-               f"evidence=graph+reads:{r['span_reads']} gene_completeness={gc}{_path_field(r)}")
+               f"evidence={stt.evidence_text(r, no_reads)} gene_completeness={gc}{_path_field(r)}")
         recs.append((hdr, r["seq"]))
         write_fasta(out / "mt_circles" / f"{name}.fasta", [(hdr, r["seq"])], width=80)
         outputs["mt_circles"].append(f"mt_circles/{name}.fasta")
@@ -163,7 +164,7 @@ def export_run(out, prefix: str, p: Params, res: dict, run_status: dict, rec: di
                 outputs["graph"].append(f"graph/{pre}.{f}")
     run_status["export"] = {"annotate_wall": round(sum(a["wall"] for a in annots), 1), "annotate_mode": mode}   # not in "stages": those are the resumable ones
     st = stt.build(run_status, res, annots, outputs, xp)
-    stt.write_tables(out, reps)
+    stt.write_tables(out, reps, no_reads)
     stt.write_summary(out, st, rec)
     stt.write_status(out, st)
     return st

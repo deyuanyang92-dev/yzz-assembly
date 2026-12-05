@@ -129,9 +129,12 @@ def test_fixture_c_tandem_contig(fixtures_dir):
     rs = paths.replicons(cands, _reads(fixtures_dir, "c"), P)
     r = rs.replicons[0]
     assert r.verdict == "circle" and r.circ.method in ("tandem", "graph") and r.circ.span_reads >= 10
-    # mutation: a tandem that is not a valid circle (1.2 copies) stays linear
+    # R6: 1.2 copies (< tandem_min_copies) is a ~3 kb terminal overlap, no longer capped at 999 bp: trimmed to one monomer
     short = paths.candidates_from_contigs([("t", contig[: int(len(mt) * 1.2)])], P)
-    assert short[0].kind == "linear"
+    assert short[0].kind == "overlap" and abs(short[0].length - len(mt)) <= 20
+    # mutation: less than one copy has no self overlap and stays linear
+    part = paths.candidates_from_contigs([("t", contig[: int(len(mt) * 0.9)])], P)
+    assert part[0].kind == "linear"
 
 
 def test_select_best_tiebreak():

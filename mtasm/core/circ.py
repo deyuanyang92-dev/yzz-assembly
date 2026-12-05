@@ -15,7 +15,7 @@ import numpy as np
 from mtasm import tools
 from mtasm.config import Params
 from mtasm.core.model import CircEvidence
-from mtasm.io.fastx import read_fastx, write_fasta
+from mtasm.io.fastx import read_fastx, revcomp, write_fasta
 from mtasm.io.paf import Paf, read_paf
 
 
@@ -114,11 +114,25 @@ def self_overlaps(seq: str, p: Params) -> list:
 
 
 def terminal_overlap(seq: str, p: Params) -> SelfOv | None:
-    """Direct repeat between the two ends: 50 <= overlap <= 999 bp, identity >= overlap_identity, not low complexity."""
+    """Direct repeat between the two ends: overlap >= overlap_min, fewer than tandem_min_copies copies (L/shift; at or above
+    that it is tandem_cut's), identity >= overlap_identity, not low complexity. R6: no upper bp bound any more (overlap_max
+    999 missed the 1-5 kb end overlaps of hifiasm / oatk unitigs); overlap_max now only bounds the H4 inverted_terminal scan."""
     for o in self_overlaps(seq, p):
-        if p.overlap_min <= o.ov <= p.overlap_max and o.identity >= p.overlap_identity and not o.low_complexity:
+        if p.overlap_min <= o.ov and o.copies < p.tandem_min_copies and o.identity >= p.overlap_identity \
+                and not o.low_complexity and not _junction_tandem(seq, o.ov, p):
             return o
     return None
+
+
+def _junction_tandem(seq: str, ov: int, p: Params) -> bool:
+    """R6 self-review: the end overlap is one unit of a tandem array that straddles the start/end (the unit is repeated
+    right next to itself inside the sequence: seq[ov:2ov] ~ seq[:ov] or seq[L-2ov:L-ov] ~ seq[L-ov:]). Cutting it would
+    drop a real repeat copy, so such an overlap is not trusted (a 2-copy array split across the junction stays undetectable)."""
+    L = len(seq)
+    if 3 * ov > L:
+        return False
+    return overlap_identity(seq[ov:2 * ov], seq[:ov], p) >= p.overlap_identity or \
+        overlap_identity(seq[L - 2 * ov:L - ov], seq[L - ov:], p) >= p.overlap_identity
 
 
 @dataclass
@@ -152,6 +166,39 @@ def circularize(seq: str, p: Params):
     if to is not None:
         return seq[:to.shift], "overlap", to
     return seq, "", None
+
+
+def inverted_terminal(seq: str, p: Params) -> SelfOv | None:
+    """H4 (DESIGN_GFA_AND_GRAPH.md §7.2.2; §7.5 ruling 5: diagnosis only). Inverted terminal repeat: the end of seq is the
+    reverse complement of its start (seq[L-ov:] ~ revcomp(seq[:ov])), overlap_min <= ov <= overlap_max, identity >=
+    overlap_identity, not low complexity. Never used to cut or circularise: telomeric ITRs of linear mt (Chlamydomonas, some
+    cnidarians, yeasts) are real sequence. SelfOv.shift is L - ov (where the repeat starts at the end), copies 0."""
+    L = len(seq)
+    W = min(p.overlap_max + p.ident_window, L // 2)
+    if W < p.overlap_min:
+        return None
+    t = revcomp(seq[L - W:])            # ITR of length ov  <=>  t[:ov] ~ seq[:ov]
+    A = np.frombuffer(seq[:W].encode(), np.uint8)
+    B = np.frombuffer(t.encode(), np.uint8)
+    w, ov, mism = p.ident_window, 0, 0
+    for i in range(0, W, w):
+        mm = int((A[i:i + w] != B[i:i + w]).sum())
+        m = min(w, W - i)
+        if (mism + mm) / (i + m) > 1 - p.overlap_identity or mm > (1 - p.overlap_identity) * w + 1:
+            # refine inside the failing window: extend base by base while matching
+            j = i
+            while j < W and A[j] == B[j]:
+                j += 1
+            ov = j
+            break
+        mism += mm
+        ov = i + m
+    if ov < p.overlap_min or ov > p.overlap_max:
+        return None
+    ident = overlap_identity(t[:ov], seq[:ov], p)
+    if ident < p.overlap_identity or is_low_complexity(seq[:ov], p):
+        return None
+    return SelfOv(L - ov, ov, ident, 0.0, False)
 
 
 # ------------------------------------------------------------------------------------------------ mapping
@@ -293,9 +340,14 @@ def end_pileup(L: int, pafs: list, p: Params) -> dict:
     return res
 
 
-def linear_class(L: int, pafs: list | None, ev: CircEvidence, p: Params) -> tuple:
+def linear_class(L: int, pafs: list | None, ev: CircEvidence, p: Params, seq: str | None = None) -> tuple:
     """(reason, (pile_left, pile_right)). linear_molecule: both ends pile up, nothing runs past an end, no E1.
-    broken: reads at the ends are scattered / run on. linear_or_broken: no reads."""
+    broken: reads at the ends are scattered / run on. linear_or_broken: no reads.
+    seq given: an inverted terminal repeat (H4) is recorded in ev.inverted_terminal (bp) for diagnosis only; the reason and
+    the sequence are unchanged (decide.py / writer key on the reason, an ITR must not demote a linear_molecule)."""
+    if seq is not None:
+        it = inverted_terminal(seq, p)
+        ev.inverted_terminal = it.ov if it else 0
     if pafs is None:
         return "linear_or_broken", None
     depth = aligned_depth(pafs, L)

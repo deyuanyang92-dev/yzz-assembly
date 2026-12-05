@@ -509,7 +509,7 @@ def replicons(cands: list, reads, p: Params | None = None, genes=None, workdir=N
             _verdict(r)
         else:
             r.circ = circ.circ_evidence(c.seq, None, p)
-            r.reason, r.end_pileup = circ.linear_class(c.length, pf, r.circ, p)
+            r.reason, r.end_pileup = circ.linear_class(c.length, pf, r.circ, p, seq=c.seq)
             if c.reason:
                 r.reason = c.reason              # unresolved_part: repeat_conflict; unjoined fragment: circ_unverified
             r.verdict = "partial"

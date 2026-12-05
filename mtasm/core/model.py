@@ -68,6 +68,7 @@ class CircEvidence:
     identity: float = 0.0
     period: int = 0            # tandem period (bp), 0 if none
     copies: float = 0.0
+    inverted_terminal: int = 0  # H4 (DESIGN_GFA §7.2.2): inverted terminal repeat length (bp) of a linear replicon, diagnosis only
 
 
 @dataclass

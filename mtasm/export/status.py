@@ -51,13 +51,27 @@ def write_status(out, st: dict) -> None:
     atomic_write(Path(out) / "status.json", json.dumps(st, indent=1, default=str))
 
 
-def write_tables(out, reps: list[dict]) -> None:
+NO_READS_EVIDENCE = "e1_only(no_reads)"     # R6: contigs run without --reads: circularity is E1 (graph / sequence) only
+
+
+def evidence_text(r: dict, no_reads: bool) -> str:
+    """Per-replicon evidence label (candidates.tsv 'evidence', FASTA header): e1_only(no_reads) | graph+reads:<span>."""
+    return NO_READS_EVIDENCE if no_reads else f"graph+reads:{r['span_reads']}"
+
+
+def no_reads_run(run_status: dict) -> bool:
+    return (run_status.get("evidence") or {}).get("evidence") == NO_READS_EVIDENCE
+
+
+def write_tables(out, reps: list[dict], no_reads: bool = False) -> None:
     out = Path(out)
     with open(out / "candidates.tsv", "w") as f:
-        f.write("id\trole\tverdict\treason\tlength\tdepth\trel_copy\tcircular\tmethod\tspan_reads\trepcheck\tgene_completeness\n")
+        f.write("id\trole\tverdict\treason\tlength\tdepth\trel_copy\tcircular\tmethod\tspan_reads\trepcheck\tgene_completeness"
+                "\tevidence\n")
         for r in reps:
             f.write("\t".join(str(x) for x in (r["id"], r["role"], r["verdict"], r["reason"], r["length"], r["depth"], r["rel_copy"],
-                                              r["circular"], r["method"], r["span_reads"], r["repcheck"], gene_text(r["gene_completeness"]))) + "\n")
+                                              r["circular"], r["method"], r["span_reads"], r["repcheck"], gene_text(r["gene_completeness"]),
+                                              evidence_text(r, no_reads))) + "\n")
     with open(out / "variants.tsv", "w") as f:
         f.write("replicon\tpos\tref\talt\tfreq\treads\ttype\n")
         for r in reps:

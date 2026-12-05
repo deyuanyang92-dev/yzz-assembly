@@ -7,12 +7,18 @@ recorded as unresolved (reason repeat_conflict): reads that are too short to spa
 guess. A resolved component is a single closed walk (a circle) that visits every branching unitig exactly copy times.
 """
 from __future__ import annotations
+import os
 from collections import defaultdict
 from dataclasses import dataclass, field
 import numpy as np
 from mtasm.config import Params
-from mtasm.core.copynum import estimate_copy
+from mtasm.core.copynum import cp6_verdict, estimate_copy
 from mtasm.io.fastx import revcomp
+
+# H3 (DESIGN_GFA_AND_GRAPH.md §7.2.2; default on by §7.5 ruling 6): a closed walk that folds back onto the same unitig
+# (adjacent o, o^1) stays unresolved with reason 'hairpin'. Module switch (not a Params field, so the stage hash is unchanged)
+# for the bench A/B: MTASM_HAIRPIN_CHECK=0 or resolve_walks(..., hairpin_check=False) turns it off.
+HAIRPIN_CHECK = os.environ.get("MTASM_HAIRPIN_CHECK", "1") not in ("0", "false", "no", "off")
 
 
 @dataclass
@@ -29,6 +35,7 @@ class ThreadResult:
     unresolved: list = field(default_factory=list) # RepCheck-like entries {node, reason, copy, in, out, w}
     visits: dict = field(default_factory=dict)     # uid -> times visited by the closed walk
     comp: object = None
+    warnings: list = field(default_factory=list)   # CP6 copy_override entries {node, reason, copy_prop, copy_reads, min_pair}
 
 
 # ---------------------------------------------------------------------------------------- pure graph part
@@ -48,13 +55,19 @@ def count_triples(walks, succ) -> dict:
     return w
 
 
-def resolve_walks(succ: dict, depth: dict, length: dict, walks, p: Params, core=None) -> ThreadResult:
+def resolve_walks(succ: dict, depth: dict, length: dict, walks, p: Params, core=None, cp=None,
+                  hairpin_check: bool | None = None) -> ThreadResult:
     """succ: oriented unitig id -> set of successors (symmetric: succ[b^1] has a^1 when succ[a] has b).
-    depth/length keyed by uid. Returns a ThreadResult without sequence."""
+    depth/length keyed by uid. Returns a ThreadResult without sequence.
+    cp: optional copynum.CopyResult (graph path, DESIGN_GFA §7.1): its copy numbers replace estimate_copy's, and a pair count that
+    disagrees with them is judged by copynum.cp6_verdict (CP6, §7.5 fix 3). None = old behaviour (sDBG path, §7.1.5: unchanged).
+    hairpin_check: H3 (None = module HAIRPIN_CHECK)."""
     uids = sorted(depth)
     indeg = {u: len(_preds(succ, 2 * u)) for u in uids}
     outdeg = {u: len(succ.get(2 * u, ())) for u in uids}
     base, copy = estimate_copy(depth, length, indeg, outdeg, core)
+    if cp is not None:
+        copy = {u: cp.copy.get(u, copy[u]) for u in uids}
     res = ThreadResult("unresolved", base_depth=base, copy=copy)
     trip = count_triples(walks, succ)
     unres, pair_map = [], {}
@@ -89,10 +102,19 @@ def resolve_walks(succ: dict, depth: dict, length: dict, walks, p: Params, core=
                 ent["reason"] = bad
                 unres.append(ent)
                 continue
-        if max(len(A), len(B)) != copy[u]:
-            ent["reason"] = "copy_mismatch"
-            unres.append(ent)
-            continue
+        n_pairs = max(len(A), len(B))
+        if n_pairs != copy[u]:
+            v = "copy_mismatch"
+            if cp is not None:
+                v = cp6_verdict(cp.conf.get(u), copy[u], n_pairs, min((w[(a, b)] for a, b in m.items()), default=0), p)
+            if v == "copy_mismatch":
+                ent["reason"] = "copy_mismatch"
+                unres.append(ent)
+                continue
+            if v == "copy_override":
+                res.warnings.append({"node": r, "reason": "copy_override", "copy_prop": copy[u], "copy_reads": n_pairs,
+                                     "min_pair": min(w[(a, b)] for a, b in m.items())})
+            copy[u] = n_pairs              # CP6: the reads decide; the visit check below still verifies the closed walk
         pair_map[r] = m
         pair_map[r ^ 1] = {b ^ 1: a ^ 1 for a, b in m.items()} if len(set(m.values())) == len(m) else {}
     res.unresolved = unres
@@ -125,6 +147,10 @@ def resolve_walks(succ: dict, depth: dict, length: dict, walks, p: Params, core=
             break
     else:
         res.reason = "walk_cap"
+        return res
+    if (HAIRPIN_CHECK if hairpin_check is None else hairpin_check) and any(
+            path[k] == path[k - 1] ^ 1 for k in range(len(path))):          # H3: fold-back (o, o^1), incl. the closure
+        res.reason = "hairpin"
         return res
     res.path = path
     vis: dict = defaultdict(int)

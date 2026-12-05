@@ -66,6 +66,45 @@ def verdict_of(r, p: Params, has_reads: bool = True) -> None:
         r.reason = "circ_unverified"
 
 
+NUMT_DEPTH_FRAC = 0.5      # R6: a linear partial at >= this x the deepest circle's depth looks like mt, never a NUMT
+
+
+def _covered(hits) -> int:
+    iv = sorted((min(h.start, h.end), max(h.start, h.end)) for h in hits)
+    tot, cs, ce = 0, None, None
+    for s, e in iv:
+        if cs is None or s > ce:
+            if cs is not None:
+                tot += ce - cs
+            cs, ce = s, e
+        else:
+            ce = max(ce, e)
+    return tot + (ce - cs if cs is not None else 0)
+
+
+def numt_partial(r, circles: list, p: Params) -> bool:
+    """R6: a linear partial next to complete circle(s) is a NUMT candidate (nuclear contig carrying an mt insert) when
+      - at least one circle exists (without one, a linear piece may be the only / a real linear mt: never touched),
+      - every gene it carries is also on a circle (a gene the circles lack may be a real extra mt piece),
+      - its depth is known and < NUMT_DEPTH_FRAC x the deepest circle (an mt-derived piece shares the circle's copy number;
+        unknown depth (0, no reads / no GFA depth) never vetoes nor supports),
+      - and its genes are sparse (gene-covered fraction < numt_gene_frac) or it has a long gene-free flank (>= numt_flank on
+        either side; DESIGN v1 §5.4 numt_flag asks both flanks + length > max_mt_len for contigs without a circle).
+    Real multi-ring mt are circles (never linears) and are not affected."""
+    c = r.best
+    if not circles or c is None or not c.genes or not c.length:
+        return False
+    on_circ = {h.gene.upper() for x in circles if x.best is not None for h in (x.best.genes or ())}
+    if {h.gene.upper() for h in c.genes} - on_circ:
+        return False
+    dmax = max((x.depth for x in circles), default=0.0)
+    if r.depth > 0 and dmax > 0 and r.depth >= NUMT_DEPTH_FRAC * dmax:
+        return False
+    lo = min(min(h.start, h.end) for h in c.genes)
+    hi = max(max(h.start, h.end) for h in c.genes)
+    return _covered(c.genes) / c.length < p.numt_gene_frac or max(lo, c.length - hi) >= p.numt_flank
+
+
 def decide(rs: RepliconSet, p: Params | None = None, has_reads: bool = True, terminal: str | None = None) -> Decision:
     """rs: S6 RepliconSet. terminal: caller-detected clean terminal state used only when no mt sequence is output
     (foreign_only | numt_only | not_found | resource_limit | error)."""
@@ -75,6 +114,10 @@ def decide(rs: RepliconSet, p: Params | None = None, has_reads: bool = True, ter
         verdict_of(r, p, has_reads)
         (d.mt_circles if r.verdict == "circle" else d.mt_partial).append(r)
     for r in rs.linears:                               # linear / broken fragments are always partial
+        if numt_partial(r, d.mt_circles, p):          # R6: unless a NUMT candidate next to complete circle(s)
+            r.role, r.verdict, r.reason = "numt", "excluded", "numt_candidate"
+            d.excluded.append(r)
+            continue
         r.verdict = "partial"
         if r.reason not in ("linear_molecule", "broken", "linear_or_broken", "annotated_only", "low_depth", "repeat_conflict", "circ_unverified"):
             r.reason = "linear_or_broken"

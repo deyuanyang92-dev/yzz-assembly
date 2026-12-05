@@ -93,7 +93,7 @@ class Params:
 
     # --- circularity (5.6) ---
     overlap_min: int = 50
-    overlap_max: int = 999
+    overlap_max: int = 999              # R6: only bounds the H4 inverted_terminal (ITR) scan; terminal_overlap has no upper bound
     overlap_identity: float = 0.99
     tandem_min_copies: float = 1.3
     tandem_identity: float = 0.99
@@ -231,5 +231,6 @@ def preset(platform: str = "HIFI") -> Params:
         return Params(sync_delta=0.25, sdbg_ell=(24, 48, 96))
     if platform == "ONT":
         return Params(platform="ONT", sync_k=21, polish_rounds=4,
-                      recruit_min_identity=0.8, rel_min=0.2, map_preset="map-ont")
+                      recruit_min_identity=0.8, rel_min=0.2, map_preset="map-ont",
+                      overlap_identity=0.95, tandem_identity=0.95)   # R6: ONT end overlaps / tandem copies are ~95 %, not 99 %
     raise ValueError(f"unknown platform {platform}")

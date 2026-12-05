@@ -2,7 +2,8 @@
 
 Depth tag priority: dp > DP > rd > SC (per-base) > KC/LN > RC/LN; none -> 1.0 with depth_src='none'.
 rd:i:0 (hifiasm p_ctg) is 'no depth': falls through to KC/RC, else 1.0 with depth_src='rd0' (treat like none).
-Self-loop L line => circ_flag. hifiasm 'c' name suffix and flye assembly_info circular=Y also set it.
+Self-loop L line u+ -> u+ (or u- -> u-) => circ_flag; a hairpin self edge u+ -> u- / u- -> u+ is NOT a loop (DESIGN_GFA §7.2 H1)
+and only goes into g.edges. hifiasm 'c' name suffix and flye assembly_info circular=Y also set it.
 S with '*' sequence needs a fasta dict (name -> seq), else ValueError (LN tag only gives length).
 """
 from __future__ import annotations
@@ -99,7 +100,7 @@ def parse_gfa(path, fasta: dict | None = None, circular: dict | None = None) -> 
                 e = Edge(x[1], 1 if x[2] == "+" else 0, x[3], 1 if x[4] == "+" else 0,
                          cigar_overlap(x[5]))
                 g.edges.append(e)
-                if e.u == e.v:
+                if e.u == e.v and e.us == e.vs:      # H1: only a same-strand self edge is a loop; u+ -> u- is a hairpin
                     selfloops.add(e.u)
     for n in g.nodes.values():
         if n.id in selfloops or _HIFIASM_C.match(n.id) or (circular and circular.get(n.id)):

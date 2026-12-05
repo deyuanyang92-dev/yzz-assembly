@@ -202,7 +202,7 @@ def _rep_dict(r, names=None, ing=None) -> dict:
         segs = []
     return {"id": r.id, "segs": segs, "in_graph_path": int((ing or {}).get(r.id, 0)), "seq": r.best.seq, "length": r.best.length, "graph_length": int(getattr(r, "graph_length", r.best.length)), "role": r.role, "verdict": r.verdict, "reason": r.reason,
             "depth": round(r.depth, 2), "rel_copy": round(r.rel_copy, 3), "circular": c.circular, "method": c.method,
-            "span_reads": c.span_reads, "repcheck": r.repcheck, "gene_completeness": r.gene_completeness,
+            "span_reads": c.span_reads, "inverted_terminal": getattr(c, "inverted_terminal", 0), "repcheck": r.repcheck, "gene_completeness": r.gene_completeness,
             "n_genes": len(r.best.genes), "canon": getattr(r, "canon", ""),
             "variants": [{k: v for k, v in x.items()} for x in r.variants if isinstance(x, dict)]}
 
@@ -297,18 +297,40 @@ def run_export(outdir, annotate: str | None = None, prefix: str | None = None, t
         return 3
 
 
+GENERIC_STEMS = {"rec", "reads", "read", "mt", "input", "sample", "all", "merged", "assembly", "asm", "assembly_graph",
+                 "graph", "contigs", "scaffolds", "utg", "sa", "out", "output", "final", "hifi", "ccs", "ont", "subreads",
+                 "hifiasm", "oatk", "flye", "syncasm", "mtasm", "getorganelle", "mitohifi", "himt", "pmat"}
+
+
+def default_prefix(path) -> str:
+    """R6 (ADVERSARIAL_R5 #6): the output prefix when --prefix is absent: the input file name before its first '.', unless
+    that is a generic stem (rec.fq of a recruited sample, assembly_graph.gfa, sa.utg.final.gfa ...): then the first
+    non-generic parent directory name before its first '.' (proto3/ERR14835533.0.25.s11/rec.fq -> ERR14835533)."""
+    pth = Path(path).resolve()
+    stem = pth.name.split(".")[0]
+    if stem and stem.lower() not in GENERIC_STEMS:
+        return stem
+    for d in pth.parents:
+        s = d.name.split(".")[0]
+        if s and s.lower() not in GENERIC_STEMS and s.lower() not in {"work", "flye", "core", "recruit", "sample", "tmp"}:
+            return s
+    return stem or "mt"
+
+
 def run_reads(inputs, outdir, p: Params, resume=False, keep_work=False, keep: int = 1, prefix=None, assembler="sdbg", seed_mode="syncasm",
               annotate="fast", profile=False) -> int:
     if assembler == "flye":
-        print("mtasm: --assembler flye is not implemented yet", file=sys.stderr, flush=True)
-        return 2
+        from mtasm.asm import flye as fl
+        if not fl.available():                       # clear error before any work (Step 4: flye path implemented)
+            print(f"mtasm: --assembler flye: {fl.FLYE_HINT}", file=sys.stderr, flush=True)
+            return 2
     keep = 2 if keep_work else keep                  # --keep-work = --keep 2 (backward compatible alias)
     inputs = [str(x) for x in inputs]
     for x in inputs:
         if not os.path.exists(x):
             print(f"mtasm: input not found: {x}", flush=True)
             return 2
-    prefix = prefix or Path(inputs[0]).name.split(".")[0]
+    prefix = prefix or default_prefix(inputs[0])
     run = Run(outdir, p, resume, prefix)
     run.inputs = inputs
     if profile:
@@ -393,10 +415,30 @@ def run_reads(inputs, outdir, p: Params, resume=False, keep_work=False, keep: in
             terminal = terminal or "resource_limit"
         # ---- core
         cj = run.work / "core" / "result.json"
-        st = run.stage("core", [rec_fq] if not terminal else [], [cj])
-        if terminal:
-            st.params_hash += "|" + terminal
-        run.timed("core", lambda: _core(run, rec_fq, assembler, cache, cj, terminal), st)
+        if assembler == "flye" and not terminal:
+            # ---- flye (DESIGN_GFA §3.5): recruit -> flye -> parse_gfa -> candidates_from_graph -> replicons -> decide
+            from mtasm.asm import flye as fl
+            fgfa = run.work / "flye" / "assembly_graph.gfa"
+            st = run.stage("flye", [rec_fq], [fgfa])
+            run.timed("flye", lambda: fl.run_flye(rec_fq, p, run.work / "flye"), st)
+            st = run.stage("core", [fgfa], [cj], extra="flye")
+
+            def f_core_flye():
+                from mtasm.contigs.load import flye_circular_edges
+                from mtasm.io.gfa import parse_gfa
+                fi = run.work / "flye" / "assembly_info.txt"
+                circ = flye_circular_edges(fi) if fi.exists() else {}
+                g = parse_gfa(fgfa, circular={k: v for k, v in circ.items() if k != "__paths__"})
+                g.circ_paths = circ.get("__paths__", [])
+                g.has_reads = True
+                ev["flye"] = {"segments": len(g.nodes), "links": len(g.edges), "circ_paths": len(g.circ_paths)}
+                _core_graph(run, g, None, rec_fq, cj, utg_src=fgfa, terminal=None if g.nodes else "not_found")
+            run.timed("core", f_core_flye, st)
+        else:
+            st = run.stage("core", [rec_fq] if not terminal else [], [cj])
+            if terminal:
+                st.params_hash += "|" + terminal
+            run.timed("core", lambda: _core(run, rec_fq, assembler, cache, cj, terminal), st)
         res = json.loads(cj.read_text())
         if not profile:
             tools.TRACE = None              # --profile keeps tracing so export (mitom) calls are timed too
@@ -415,6 +457,177 @@ def run_reads(inputs, outdir, p: Params, resume=False, keep_work=False, keep: in
             run.flush()
         return res["exit_code"]
     except Exception as e:                       # internal failure: error status, exit 3 (DESIGN 7)
+        run.status.update(status="error", kind="none", error=f"{type(e).__name__}: {e}", traceback=traceback.format_exc())
+        run.flush()
+        print(f"mtasm: error: {e}", flush=True)
+        return 3
+
+
+# ------------------------------------------------------------------------------------------------ function B / flye (Step 4)
+def _contig_cands(contigs: dict, p: Params, wd: Path) -> tuple:
+    """FASTA input (DESIGN_GFA §3.6 step 3): locate_pcg on contigs with screen_min <= len <= max_mt_len (plus longer ones while the
+    total stays <= SCREEN_MAX_BASES, for numt_flag); gene-bearing ones -> paths.candidates_from_contigs. A long contig flagged by
+    numt_flag -> unres {"reason": "numt_candidate"}, no candidate. Returns (cands, unres, info)."""
+    from mtasm.contigs.load import numt_flag
+    from mtasm.contigs.screen import fasta_screen_sets
+    first, fallback, mode = fasta_screen_sets(contigs, p)
+    info = {"n_contigs": len(contigs), "screen_mode": mode, "screened": len(first), "long": sum(1 for s in contigs.values() if len(s) > p.max_mt_len),
+            "fallback": False, "short_ignored": sum(1 for s in contigs.values() if len(s) < p.screen_min)}
+    todo = list(first)
+    unres: list = []
+    by: dict = {}
+
+    def run(items):
+        if not items:
+            return
+        wd.mkdir(parents=True, exist_ok=True)
+        fa = wd / "screen_contigs.fa"
+        write_fasta(fa, items, width=0)
+        for h in genes.locate_pcg(fa, p, wd):
+            by.setdefault(h.node, []).append(h)
+    run(first)
+    if not by and fallback:                 # R6: 0 PCG hits on the <= SCREEN_FIRST_MAX_LEN pass -> the long contigs too
+        run(fallback)
+        todo += fallback
+        info["fallback"] = True
+    keep = []
+    for n, s in todo:
+        hs = by.get(n)
+        if not hs:
+            continue
+        if len(s) > p.max_mt_len:
+            if numt_flag(len(s), hs, p):
+                unres.append({"reason": "numt_candidate", "contig": n, "length": len(s), "n_genes": len(hs)})
+                continue
+        keep.append((n, s))
+    info["with_genes"] = len(keep)
+    return paths.candidates_from_contigs(keep, p), unres, info
+
+
+def _core_graph(run: Run, g, contigs: dict | None, reads, outjson: Path, utg_src=None, terminal: str | None = None):
+    """Function B core and --assembler flye core (DESIGN_GFA §3.5-3.6): screen_graph -> candidates_from_graph (GFA) or
+    _contig_cands (FASTA) -> replicons -> decide -> GFA export (input graph's mt components) -> polish (with reads) -> canon.
+    result.json has the same keys as _core plus "unresolved" (candidates_from_graph diagnostics) and "input"."""
+    from mtasm.contigs.screen import mt_subgraph, prefilter, screen_graph
+    from mtasm.core.graphcand import candidates_from_graph
+    p = run.p
+    wd = run.work / "core"
+    wd.mkdir(parents=True, exist_ok=True)
+    has_reads = reads is not None
+    names, ing, gi_rows, comps = None, {}, None, []
+    cands, unres = [], []
+    inp: dict = {}
+    if terminal is None and g is not None:
+        inp = {"type": "gfa", "segments": len(g.nodes), "links": len(g.edges), "bases": sum(n.length for n in g.nodes.values()),
+               "circ_paths": len(getattr(g, "circ_paths", None) or [])}
+        with prof.seg("core.screen"):
+            seeds, _ = screen_graph(g, p, wd / "screen")
+            inp["prefilter"] = prefilter(g, p)[1]
+        inp["seeds"] = len(seeds)
+        if seeds:
+            with prof.seg("core.graphcand"):
+                cands, unres = candidates_from_graph(g, p, reads=reads, workdir=wd)
+            comps = mt_subgraph(g, seeds, p)
+            inp["mt_components"] = [len(c) for c in comps]
+    elif terminal is None:
+        with prof.seg("core.screen"):
+            cands, unres, info = _contig_cands(contigs or {}, p, wd / "screen")
+        inp = dict(type="fasta", **info)
+    if terminal is None and not cands:
+        terminal = "numt_only" if any(u.get("reason") == "numt_candidate" for u in unres) else "not_found"
+    if cands:
+        with prof.seg("core.replicons_circ"):
+            rs = paths.replicons(cands, reads, p, workdir=wd, unresolved=unres)
+    else:
+        rs = paths.RepliconSet(unresolved=list(unres))
+    with prof.seg("core.decide"):
+        dec = dc.decide(rs, p, has_reads=has_reads, terminal=terminal)
+    reps = dec.mt_circles + dec.mt_partial
+    graph = {"written": False, "reason": "fasta_input" if g is None else (f"terminal:{terminal}" if not reps else "")}
+    if g is not None and reps:
+        try:                                          # diagnostic output: never fails the run
+            from mtasm.contigs.graphout import export_input_graph
+            from mtasm.export import writer as _w
+            rn = _w.unit_names([(r.verdict, r.reason) for r in reps], run.prefix)
+            gi = export_input_graph(g, comps, reps, wd / "graph", rep_names=rn, utg_src=utg_src, max_bases=_w.GFA_MAX_BASES)
+            names, ing, gi_rows = gi["names"], gi["in_graph"], gi["rows"]
+            graph = {"written": bool(gi["files"]), "reason": gi["reason"], "stats": gi["stats"], "files": gi["files"]}
+        except Exception as e:
+            graph = {"written": False, "reason": f"error: {e}"}
+    finals: list = []
+    for r in reps:
+        r.graph_length = r.best.length
+        with prof.seg("core.polish"):
+            seq, st = pl.polish(r.best.seq, reads, p, wd)      # reads None: no-op
+        with prof.seg("core.canon"):
+            cr = cn.canon(seq, p, wd)
+        r.best.seq, r.best.length = cr.seq, len(cr.seq)
+        r.canon = cr.canon
+        finals.append((len(cr.seq), st.get("changes", 0) > 0))
+    if graph.get("written") and "mito.paths.tsv" in graph.get("files", []) and gi_rows is not None:
+        try:
+            sg.write_paths_tsv(wd / "graph" / "mito.paths.tsv", gi_rows, finals)
+        except Exception as e:
+            graph["paths_tsv_final"] = f"error: {e}"
+    allr = dec.mt_circles + dec.mt_partial + dec.excluded
+    res = {"decision": dec.summary(), "exit_code": dec.exit_code, "status": dec.status, "kind": dec.kind,
+           "reasons": list(dec.reasons) + (["platform_experimental:ONT"] if p.platform == "ONT" else []),
+           "replicons": [_rep_dict(r, names, ing) for r in allr], "graph": graph, "n_unresolved": dec.n_unresolved,
+           "length_warnings": dec.length_warnings, "unresolved": unres, "input": inp}
+    atomic_write(outjson, json.dumps(res, default=str))
+
+
+def run_contigs(inp, outdir, p: Params, reads=None, resume=False, keep_work=False, keep: int = 1, prefix=None, annotate="mitom",
+                profile=False) -> int:
+    """mtasm contigs -i <gfa|fasta> [--reads ...] -o OUT (function B, DESIGN_GFA §3.6). Without reads graph rings are not
+    read-verified (evidence circ_evidence=graph_only) and repeats are never guessed (unresolved_part, repeat_conflict)."""
+    from mtasm.contigs.load import InputError, load_input
+    inp = str(inp)
+    reads = [str(x) for x in reads] if reads else None
+    for x in [inp] + (reads or []):
+        if not os.path.exists(x):
+            print(f"mtasm: input not found: {x}", flush=True)
+            return 2
+    try:
+        g, contigs = load_input(inp, Path(outdir) / "work" / "input")
+    except InputError as e:
+        print(f"mtasm contigs: {e}", file=sys.stderr, flush=True)
+        return 2
+    keep = 2 if keep_work else keep
+    rd = reads[0] if reads and len(reads) == 1 else reads
+    prefix = prefix or default_prefix(inp)
+    run = Run(outdir, p, resume, prefix)
+    run.inputs = [inp] + (reads or [])
+    if profile:
+        prof.enable()
+    ev = run.status["evidence"]
+    ev["input_type"] = "gfa" if g is not None else "fasta"
+    if rd is None:
+        ev["circ_evidence"] = "graph_only" if g is not None else "sequence_only"     # G4: no read check of any junction
+        ev["evidence"] = "e1_only(no_reads)"        # R6: candidates.tsv / summary.txt / headers: E1 only, no E2
+    tools.TRACE = run.status["tool_calls"] = []
+    try:
+        run.status["tool_versions"] = _tool_versions()
+        cj = run.work / "core" / "result.json"
+        st = run.stage("core", run.inputs, [cj], extra="contigs")
+        run.timed("core", lambda: _core_graph(run, g, contigs, rd, cj), st)
+        res = json.loads(cj.read_text())
+        if not profile:
+            tools.TRACE = None
+        run.status.update(status=res["status"], kind=res["kind"], reasons=res["reasons"])
+        ev["graph_input"] = res.get("input", {})
+        if res.get("unresolved"):
+            ev["unresolved"] = res["unresolved"]
+        if res["length_warnings"]:
+            ev["length_warnings"] = res["length_warnings"]
+        run.status["annotate"] = annotate
+        _export(run, res, None, annotate)
+        if profile:
+            run.status["profile"] = prof.RECORDS
+            atomic_write(run.out / "profile.md", prof.table() + "\n")
+        run.flush()
+        return res["exit_code"]
+    except Exception as e:
         run.status.update(status="error", kind="none", error=f"{type(e).__name__}: {e}", traceback=traceback.format_exc())
         run.flush()
         print(f"mtasm: error: {e}", flush=True)

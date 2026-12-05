@@ -100,5 +100,14 @@ def main(argv=None) -> int:
     if args.cmd == "export":
         from . import pipeline
         return pipeline.run_export(args.rundir, args.annotate, args.prefix, args.taxon, args.gencode, args.threads)
+    if args.cmd == "contigs":
+        from . import pipeline
+        from .config import preset
+        p = preset(args.platform)
+        p.threads, p.taxon, p.gencode, p.max_cpu_sec = args.threads, args.taxon, args.gencode, args.max_cpu_sec
+        p.annotate_partial = args.annotate_partial
+        return pipeline.run_contigs(args.input, args.outdir, p, reads=(args.reads or None), resume=args.resume,
+                                    keep_work=args.keep_work, keep=args.keep, prefix=args.prefix, annotate=args.annotate,
+                                    profile=args.profile)
     print(f"mtasm {args.cmd}: not implemented yet", file=sys.stderr)
     return 3
