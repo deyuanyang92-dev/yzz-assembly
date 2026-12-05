@@ -231,5 +231,5 @@ def preset(platform: str = "HIFI") -> Params:
         return Params(sync_delta=0.25, sdbg_ell=(24, 48, 96))
     if platform == "ONT":
         return Params(platform="ONT", sync_k=21, polish_rounds=4,
-                      recruit_min_identity=0.8, rel_min=0.2)
+                      recruit_min_identity=0.8, rel_min=0.2, map_preset="map-ont")
     raise ValueError(f"unknown platform {platform}")

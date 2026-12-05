@@ -88,6 +88,7 @@ class PathCand:
     expected_len: int = 0      # copy-implied length (tie-break 4), 0 = unknown
     source: str = ""           # sdbg | contig
     reason: str = ""           # preset partial reason (repeat_conflict for unresolved_part, circ_unverified for unjoined fragments)
+    segs: list = field(default_factory=list)       # [(node_key "<tag>.<uid>", '+'|'-')] graph segments of the path (GFA export); steps is unchanged
 
 
 @dataclass

@@ -51,14 +51,21 @@ def path_repeats(g, path, visits) -> list:
     return out
 
 
-def _circ_or_linear(cid, seq, depth, p: Params, source, steps=None, min_len=None):
+def flip_segs(segs: list) -> list:
+    """Segments of a fragment taken reverse-complemented: reverse the order and flip every strand."""
+    return [(k, "-" if s == "+" else "+") for k, s in reversed(segs)]
+
+
+def _circ_or_linear(cid, seq, depth, p: Params, source, steps=None, min_len=None, segs=None):
     """Tandem multimer -> monomer, terminal overlap -> trimmed (both circular candidates, E1 = tandem / overlap); otherwise a linear
     candidate if long enough. Shared by the contig and the sDBG paths (S9 review D)."""
     cut, method, _ = circ.circularize(seq, p)
     if method:
-        return PathCand(id=cid, seq=cut, length=len(cut), steps=steps or [], kind=method, depth=depth, source=source)
+        return PathCand(id=cid, seq=cut, length=len(cut), steps=steps or [], kind=method, depth=depth, source=source,
+                        segs=list(segs or []))
     if len(seq) >= (p.cand_min_len if min_len is None else min_len):
-        return PathCand(id=cid, seq=seq, length=len(seq), steps=steps or [], kind="linear", depth=depth, source=source)
+        return PathCand(id=cid, seq=seq, length=len(seq), steps=steps or [], kind="linear", depth=depth, source=source,
+                        segs=list(segs or []))
     return None
 
 
@@ -75,16 +82,19 @@ def candidates_from_sdbg(results, p: Params, reads=None, workdir=None):
             seq = spell_unitig(c.sdbg, c.uids[0])
             if seq:
                 cands.append(PathCand(id=f"c{len(cands)}", seq=seq, length=len(seq), steps=[(c.uids[0], 0)],
-                                      circular_graph=True, kind="ring", depth=c.sdbg.uts[c.uids[0]].depth, source="sdbg"))
+                                      circular_graph=True, kind="ring", depth=c.sdbg.uts[c.uids[0]].depth, source="sdbg",
+                                      segs=[(f"{c.sdbg.tag}.{c.uids[0]}", "+")]))
         elif r.status == "resolved" and r.seq:
             g = c.sdbg
             cands.append(PathCand(id=f"c{len(cands)}", seq=r.seq, length=len(r.seq), steps=[(o >> 1, o & 1) for o in r.path],
                                   circular_graph=True, kind="resolved", repeats=path_repeats(g, r.path, r.visits),
-                                  depth=r.base_depth, source="sdbg"))
+                                  depth=r.base_depth, source="sdbg",
+                                  segs=[(f"{g.tag}.{o >> 1}", "+" if o & 1 == 0 else "-") for o in r.path]))
         elif r.status == "simple":
             for u in sorted(c.uids, key=lambda x: -len(c.sdbg.uts[x].path)):
                 seq = spell_unitig(c.sdbg, u)
-                x = _circ_or_linear(f"c{len(cands)}", seq, c.sdbg.uts[u].depth, p, "sdbg", [(u, 0)]) if seq else None
+                x = _circ_or_linear(f"c{len(cands)}", seq, c.sdbg.uts[u].depth, p, "sdbg", [(u, 0)],
+                                   segs=[(f"{c.sdbg.tag}.{u}", "+")]) if seq else None
                 if x is not None:
                     cands.append(x)
         elif r.status == "unresolved":
@@ -94,7 +104,8 @@ def candidates_from_sdbg(results, p: Params, reads=None, workdir=None):
                     seq = spell_unitig(c.sdbg, u)
                     if seq and len(seq) >= p.cand_min_len:
                         cands.append(PathCand(id=f"c{len(cands)}", seq=seq, length=len(seq), steps=[(u, 0)], kind="unresolved_part",
-                                              depth=c.sdbg.uts[u].depth, source="sdbg", reason="repeat_conflict"))
+                                              depth=c.sdbg.uts[u].depth, source="sdbg", reason="repeat_conflict",
+                                              segs=[(f"{c.sdbg.tag}.{u}", "+")]))
     if reads is not None:
         cands = join_linear(cands, reads, p, workdir)
     return cands, unres
@@ -227,8 +238,12 @@ def join_linear(cands: list, reads, p: Params, workdir=None) -> list:
         ids = [lin[x[0]].id for x in ch]
         dep = sum(lin[x[0]].depth * lin[x[0]].length for x in ch) / max(1, sum(lin[x[0]].length for x in ch))
         kind = "joined" if closed else "linear"
+        sg_: list = []
+        for x in ch:                                   # x[1] == 1: the fragment takes part reverse-complemented (seqs[(i, 1)] is _rc)
+            part = lin[x[0]].segs
+            sg_ += part if x[1] == 0 else flip_segs(part)
         joined.append(PathCand(id=f"j{k}", seq=seq, length=len(seq), steps=[(i, x[1]) for i, x in zip(ids, ch)], kind=kind,
-                               depth=dep, source="sdbg"))
+                               depth=dep, source="sdbg", segs=sg_))
         k += 1
         consumed.update(lin[x[0]].id for x in ch)
     if not joined:

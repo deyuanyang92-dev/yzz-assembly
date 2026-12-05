@@ -23,6 +23,13 @@ class Stage:
     def done_file(self) -> Path:
         return self.dir / ".done"
 
+    def _pruned(self) -> set:
+        """Paths deleted on purpose by pipeline.cleanup_work (work/PRUNED.json); a missing pruned file does not invalidate the stage."""
+        try:
+            return set(json.loads((self.dir.parent / "PRUNED.json").read_text()))
+        except Exception:
+            return set()
+
     def done(self) -> bool:
         if not self.done_file.exists():
             return False
@@ -32,11 +39,17 @@ class Stage:
             return False
         if rec.get("params_hash") != self.params_hash:
             return False
-        if not all(o.exists() for o in self.outputs):
+        pr = self._pruned()
+        gone = lambda x: not x.exists() and str(x.resolve()) in pr      # missing because cleanup removed it: tolerated
+        if not all(o.exists() or gone(o) for o in self.outputs):
             return False
-        if not all(i.exists() for i in self.inputs):
+        if not all(i.exists() or gone(i) for i in self.inputs):
             return False
-        return rec.get("inputs") == [_stat(i) for i in self.inputs]
+        cur = [None if gone(i) else _stat(i) for i in self.inputs]
+        old = rec.get("inputs") or []
+        if len(old) != len(cur):
+            return False
+        return all(c is None or c == o for c, o in zip(cur, old))
 
     def mark(self) -> None:
         rec = {"stage": self.name, "params_hash": self.params_hash,

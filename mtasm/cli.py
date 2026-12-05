@@ -23,7 +23,9 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--gencode", type=int, default=5)
         p.add_argument("--platform", choices=["HIFI", "ONT"], default="HIFI")
         p.add_argument("--resume", action="store_true")
-        p.add_argument("--keep-work", action="store_true")
+        p.add_argument("--keep", type=int, choices=[0, 1, 2], default=1,
+                       help="work/ cleanup after a clean run: 0 = prune bulk + rec.fq, --resume recomputes; 1 (default) = prune bulk, --resume still skips done stages; 2 = keep all")
+        p.add_argument("--keep-work", action="store_true", help="alias of --keep 2")
         p.add_argument("--annotate", choices=["mitom", "fast"], default="mitom")
         p.add_argument("--prefix", default=None)
         p.add_argument("--max-cpu-sec", type=float, default=None)
@@ -92,7 +94,7 @@ def main(argv=None) -> int:
         p.sample_backend, p.sample_decomp = args.sample_backend, args.sample_decomp
         if args.sample_gb is not None:
             p.max_input_bases = int(args.sample_gb * 1e9)
-        return pipeline.run_reads(args.input, args.outdir, p, resume=args.resume, keep_work=args.keep_work,
+        return pipeline.run_reads(args.input, args.outdir, p, resume=args.resume, keep_work=args.keep_work, keep=args.keep,
                                   prefix=args.prefix, assembler=args.assembler, seed_mode=args.seed, annotate=args.annotate,
                                   profile=args.profile)
     if args.cmd == "export":

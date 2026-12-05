@@ -6,6 +6,7 @@ Self-loop L line => circ_flag. hifiasm 'c' name suffix and flye assembly_info ci
 S with '*' sequence needs a fasta dict (name -> seq), else ValueError (LN tag only gives length).
 """
 from __future__ import annotations
+import os
 import re
 
 from ..core.model import AsmGraph, Edge, Node
@@ -104,3 +105,41 @@ def parse_gfa(path, fasta: dict | None = None, circular: dict | None = None) -> 
         if n.id in selfloops or _HIFIASM_C.match(n.id) or (circular and circular.get(n.id)):
             n.circ_flag = True
     return g
+
+
+def write_gfa(graph: AsmGraph, path, seqs: dict | None = None, paths: list | None = None, extra_tags: dict | None = None) -> dict:
+    """GFA 1.0. seqs: node id -> sequence (None/missing -> '*'); paths: [(name, [(seg, '+'|'-'), ...])];
+    extra_tags: node id -> {tag: int | float | str} (written as i / f / Z: GFA 1.0 string type code is upper-case Z only; e.g. xe, xc, CL, LB). Atomic write (tmp + rename).
+    Returns stats {"segments": n, "links": n, "paths": n, "bases": n}.
+    A node with circ_flag and no self edge (u + u +) gets one 0M self-loop, so that parse_gfa gives the flag back.
+    No 'll' tag is written. S line depth tags (R3): LN, KC = round(depth * LN) (Oatk path.c:2426 reads only KC / FC, as an integer
+    KC / LN), SC (per-base, Unicycler / Bandage style) and dp (this project); parse_gfa takes dp first, so nothing is counted twice."""
+    seqs = seqs or {}
+    lines = ["H\tVN:Z:1.0"]
+    bases = 0
+    for n in graph.nodes.values():
+        s = seqs.get(n.id)
+        ln = len(s) if s else n.length
+        bases += ln
+        dp = round(n.depth, 3)
+        f = ["S", n.id, s if s else "*", f"LN:i:{ln}", f"KC:i:{round(n.depth * ln)}", f"SC:f:{dp:.3f}", f"dp:f:{dp:.3f}"]
+        for k, v in (extra_tags or {}).get(n.id, {}).items():
+            f.append(f"{k}:{'i' if isinstance(v, int) else 'f' if isinstance(v, float) else 'Z'}:{v}")
+        lines.append("\t".join(f))
+    nl = 0
+    loops = {e.u for e in graph.edges if e.u == e.v and e.us == 1 and e.vs == 1}
+    for e in graph.edges:
+        lines.append("\t".join(("L", e.u, "+" if e.us else "-", e.v, "+" if e.vs else "-", f"{e.overlap}M")))
+        nl += 1
+    for n in graph.nodes.values():
+        if n.circ_flag and n.id not in loops:
+            lines.append("\t".join(("L", n.id, "+", n.id, "+", "0M")))
+            nl += 1
+    for name, segs in paths or []:
+        lines.append("\t".join(("P", name, ",".join(f"{k}{s}" for k, s in segs), "*")))
+    path = str(path)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        fh.write("\n".join(lines) + "\n")
+    os.replace(tmp, path)
+    return {"segments": len(graph.nodes), "links": nl, "paths": len(paths or []), "bases": bases}

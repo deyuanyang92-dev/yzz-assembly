@@ -1,4 +1,4 @@
-"""S8 recruit (DESIGN 5.2): minimap2 -x map-hifi -w 50 bait vs reads (PAF), strict filter, depth normalisation, up to
+"""S8 recruit (DESIGN 5.2): minimap2 -x p.map_preset -w 50 bait vs reads (PAF), strict filter, depth normalisation, up to
 p.recruit_rounds rounds; the caller's check() decides early stop (closed ring) and supplies the next bait."""
 from __future__ import annotations
 import gzip
@@ -26,7 +26,7 @@ def recruit_ids(bait_fa, reads, p: Params, wd) -> dict:
     wd = Path(wd)
     paf = wd / "recruit.paf"
     with open(paf, "wb") as fh:
-        tools.run(["minimap2", "-x", "map-hifi", "-w", p.recruit_w, "-t", p.threads, bait_fa, reads],
+        tools.run(["minimap2", "-x", p.map_preset, "-w", p.recruit_w, "-t", p.threads, bait_fa, reads],
                   log=wd / "minimap2.log", stdout=fh, timeout=p.tool_timeout)
     out: dict = {}
     for a in read_paf(paf):

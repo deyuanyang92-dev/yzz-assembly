@@ -481,24 +481,172 @@ def assemble(reads, p: Params | None = None, depth=None) -> list:
     return final
 
 
-def to_asmgraph(comps) -> AsmGraph:
-    """One Node per unitig (id = <tag>.<uid>); cyclic unitigs get circ_flag and no self edge."""
+def to_asmgraph(comps, names=None) -> AsmGraph:
+    """One Node per unitig (id = <tag>.<uid>, or names["<tag>.<uid>"] when names is given); cyclic unitigs get circ_flag and one
+    explicit 0M self-loop (so that Bandage draws a ring); self edges of non-cyclic unitigs and reverse hairpins (u+ -> u-) of any unitig are kept."""
     from mtasm.sdbg.spell import spell_unitig
     G = AsmGraph(source="sdbg", has_reads=True)
     for c in comps:
         g = c.sdbg
-        nid = lambda u: f"{g.tag}.{u}"
+        nid = lambda u: (names or {}).get(f"{g.tag}.{u}", f"{g.tag}.{u}")
         for uid in c.uids:
             u = g.uts[uid]
             s = spell_unitig(g, uid) or ""
             G.nodes[nid(uid)] = Node(nid(uid), s, len(s), u.depth, "sdbg", u.cyclic)
+            if u.cyclic:
+                G.edges.append(Edge(nid(uid), 1, nid(uid), 1, 0))
         for ou in sorted(g.succ):
             for v in sorted(g.succ[ou]):
-                if ou >> 1 not in c.uids or (ou >> 1) == (v >> 1):
+                if ou >> 1 not in c.uids:
                     continue
+                if ou == v and g.uts[ou >> 1].cyclic:
+                    continue                                  # same-strand self-loop: the explicit ring self-loop above stands for it (a reverse hairpin u+ -> u- is kept)
                 if (ou, v) > (v ^ 1, ou ^ 1):
                     continue
                 a = g.uts[ou >> 1].path[-1] if ou % 2 == 0 else g.uts[ou >> 1].path[0] ^ 1
                 b = g.uts[v >> 1].path[0] if v % 2 == 0 else g.uts[v >> 1].path[-1] ^ 1
                 G.edges.append(Edge(nid(ou >> 1), 1 - ou % 2, nid(v >> 1), 1 - v % 2, max(0, g.ov.get((a, b), 0))))
     return G
+
+
+def _rc(s: str) -> str:
+    from mtasm.io.fastx import revcomp
+    return revcomp(s)
+
+
+CL_MT, CL_REPEAT, CL_OFFPATH = "#66c2a5", "#fc8d62", "#e78ac3"      # Bandage colours: mt single copy / repeated on the path / in an mt component but off the path
+
+
+def path_in_graph(segs: list, eset: set, circular: bool) -> int:
+    """1 if consecutive segments are joined by graph edges and, for a circle, the closing edge last -> first exists.
+    segs: [(name, '+'|'-')]; eset: {(u, us, v, vs)} with both orientations of every link (us / vs: 1 = '+')."""
+    def link(a, b):
+        return (a[0], int(a[1] == "+"), b[0], int(b[1] == "+")) in eset
+    return int(bool(segs) and all(link(segs[j], segs[j + 1]) for j in range(len(segs) - 1)) and (not circular or link(segs[-1], segs[0])))
+
+
+PATHS_TSV_HDR = [
+    "# mito.gfa / this table describe the ASSEMBLY GRAPH as it was before polishing and canon rotation (R4).",
+    "# graph_length = length of the sequence spelled by walking segs (unpolished). final_length = length of the FASTA record after polish",
+    "# (read majority vote, may add / remove bases) and canon (rotation to the COX1 start, maybe reverse complement). polished = yes when polish changed",
+    "# at least one base, no when it changed none, NA when the final sequence was not recorded. A FASTA sequence is NOT byte-equal to the spelled path:",
+    "# start and strand differ (canon) and graph_length != final_length is normal after polish. segs are in graph order and strand."]
+PATHS_TSV_COLS = "replicon\tcand_id\tkind\tverdict\tgraph_length\tsegs\tin_graph_path\treason\tfinal_length\tpolished"
+
+
+def write_paths_tsv(path, rows: list, finals: list | None) -> None:
+    """mito.paths.tsv (atomic). rows: export_graph rows (replicon, cand_id, kind, verdict, graph_length, segs, in_graph_path, reason);
+    finals: per row (final_length, polished: bool) once polish / canon ran, else None (-> NA)."""
+    import os
+    body = list(PATHS_TSV_HDR) + [PATHS_TSV_COLS]
+    for i, row in enumerate(rows):
+        f = finals[i] if finals and i < len(finals) and finals[i] else None
+        extra = (str(f[0]), "yes" if f[1] else "no") if f else ("NA", "NA")
+        body.append("\t".join([str(x) for x in row] + list(extra)))
+    tmp = str(path) + ".tmp"
+    with open(tmp, "w") as fh:
+        fh.write("\n".join(body) + "\n")
+    os.replace(tmp, str(path))
+
+
+def export_graph(results, out_dir, mt_keys: set, reps: list, max_bases: int | None = 50_000_000, rep_names: list | None = None) -> dict:
+    """GFA 1.0 of the assembly (DESIGN_GFA_AND_GRAPH 2): out_dir/utg.gfa (all non-covered components, deduplicated by id(comp)),
+    mito.gfa (components holding a segment of an mt best candidate) and mito.paths.tsv. Names are deterministic (utgNNNNNN[cl]).
+    reps: Replicon objects (mt circles + partial); rep_names: their FASTA record names (P lines / paths.tsv use them, else mtN).
+    Returns {"names", "stats", "files", "reason", "in_graph": {replicon id: 0|1}}.
+    S tags CL (Bandage colour) and LB (label); components of status "covered" are written to mito.gfa when they hold an mt segment."""
+    from pathlib import Path
+    from mtasm.io.gfa import write_gfa
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    comps, seen, covered = [], set(), []
+    for r in results:
+        c = r.comp
+        if c is None or id(c) in seen:
+            continue
+        seen.add(id(c))
+        (covered if r.status == "covered" else comps).append(c)
+    mtset = set(mt_keys)
+    comps += [c for c in covered if {f"{c.sdbg.tag}.{u}" for u in c.uids} & mtset]      # keep the breakpoint context of mt (hub) components
+    names: dict = {}
+    n = 0
+    for c in comps:
+        for uid in sorted(c.uids):
+            key = f"{c.sdbg.tag}.{uid}"
+            if key not in names:
+                n += 1
+                names[key] = f"utg{n:06d}{'c' if c.sdbg.uts[uid].cyclic else 'l'}"
+    full, mito = AsmGraph(source="sdbg", has_reads=True), AsmGraph(source="sdbg", has_reads=True)
+    tags: dict = {}
+    seen_e = {"full": set(), "mito": set()}
+    for ci, c in enumerate(comps, 1):
+        g = to_asmgraph([c], names)
+        is_mt = bool({f"{c.sdbg.tag}.{u}" for u in c.uids} & set(mt_keys))
+        for tag, tg in (("full", full),) + ((("mito", mito),) if is_mt else ()):
+            for nm, nd in g.nodes.items():
+                tg.nodes.setdefault(nm, nd)
+            for e in g.edges:
+                k = (e.u, e.us, e.v, e.vs, e.overlap)
+                if k not in seen_e[tag]:
+                    seen_e[tag].add(k)
+                    tg.edges.append(e)
+        for nm in g.nodes:
+            tags[nm] = {"xe": c.ell, "xc": ci}
+    seqs = {nm: nd.seq for nm, nd in full.nodes.items()}
+    # F1: does the overlap of every link equal the sequences' ends (strand aware)? counted, never corrected
+    mism = 0
+    for e in full.edges:
+        su, sv = seqs.get(e.u) or "", seqs.get(e.v) or ""
+        if e.overlap > 0 and su and sv:
+            su = su if e.us else _rc(su)
+            sv = sv if e.vs else _rc(sv)
+            if su[-e.overlap:] != sv[:e.overlap]:
+                mism += 1
+    eset = {(e.u, e.us, e.v, e.vs) for e in full.edges} | {(e.v, 1 - e.vs, e.u, 1 - e.us) for e in full.edges}
+
+    def tr(best):
+        out = []
+        for k, s in best.segs:
+            if k not in names:
+                return []
+            out.append((names[k], s))
+        return out
+    rows, ppaths, in_graph = [], [], {}
+    visits: dict = {}
+    onpath: dict = {}
+    for i, r in enumerate(reps, 1):
+        b = r.best
+        segs = tr(b)
+        nm = rep_names[i - 1] if rep_names and i <= len(rep_names) and rep_names[i - 1] else f"mt{i}"
+        ing = path_in_graph(segs, eset, r.verdict == "circle")       # a circle also needs the closing edge last -> first
+        in_graph[r.id] = ing
+        rows.append((nm, b.id, b.kind, r.verdict, b.length, ",".join(f"{k}{s}" for k, s in segs), ing, r.reason))     # b.length = graph (unpolished) length
+        for k, _ in segs:
+            visits[k] = visits.get(k, 0) + 1
+            onpath.setdefault(k, []).append(nm)
+        if segs and b.kind in ("ring", "resolved"):
+            ppaths.append((nm, segs))
+    for nm_, nd in mito.nodes.items():                               # Bandage colour + label (unitig gene hits are not tracked per unitig)
+        tg = tags.setdefault(nm_, {})
+        if nm_ in onpath:
+            tg["CL"] = CL_REPEAT if visits[nm_] > 1 else CL_MT
+            tg["LB"] = f"{nm_} {nd.depth:.0f}x {'+'.join(onpath[nm_])}"
+        else:
+            tg["CL"] = CL_OFFPATH
+            tg["LB"] = f"{nm_} {nd.depth:.0f}x off-path"
+    stats: dict = {"ov_mismatch": mism}
+    files: list = []
+    reason = ""
+    total = sum(nd.length for nd in full.nodes.values())
+    if max_bases is not None and total > max_bases:
+        reason = "utg_too_large"
+        stats["utg"] = {"too_large": True, "bases": total}
+    elif full.nodes:
+        stats["utg"] = write_gfa(full, out_dir / "utg.gfa", seqs, None, tags)
+        files.append("utg.gfa")
+    if mito.nodes:
+        stats["mito"] = write_gfa(mito, out_dir / "mito.gfa", {nm: nd.seq for nm, nd in mito.nodes.items()}, ppaths, tags)
+        files.append("mito.gfa")
+        write_paths_tsv(out_dir / "mito.paths.tsv", rows, None)
+        files.append("mito.paths.tsv")
+    return {"names": names, "stats": stats, "files": files, "reason": reason, "in_graph": in_graph, "rows": rows}
