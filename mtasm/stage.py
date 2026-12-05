@@ -1,0 +1,60 @@
+"""Resumable stages: work/<name>/.done holds JSON (input stats, params hash, outputs)."""
+from __future__ import annotations
+import json
+import os
+from pathlib import Path
+
+
+def _stat(p) -> list:
+    st = os.stat(p)
+    return [str(p), st.st_size, int(st.st_mtime)]
+
+
+class Stage:
+    def __init__(self, workdir, name: str, inputs=(), outputs=(), params_hash: str = ""):
+        self.dir = Path(workdir) / name
+        self.name = name
+        self.inputs = [Path(x) for x in inputs]
+        self.outputs = [Path(x) for x in outputs]
+        self.params_hash = params_hash
+        self.dir.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def done_file(self) -> Path:
+        return self.dir / ".done"
+
+    def done(self) -> bool:
+        if not self.done_file.exists():
+            return False
+        try:
+            rec = json.loads(self.done_file.read_text())
+        except Exception:
+            return False
+        if rec.get("params_hash") != self.params_hash:
+            return False
+        if not all(o.exists() for o in self.outputs):
+            return False
+        if not all(i.exists() for i in self.inputs):
+            return False
+        return rec.get("inputs") == [_stat(i) for i in self.inputs]
+
+    def mark(self) -> None:
+        rec = {"stage": self.name, "params_hash": self.params_hash,
+               "inputs": [_stat(i) for i in self.inputs],
+               "outputs": [str(o) for o in self.outputs]}
+        tmp = self.done_file.with_suffix(".done.tmp")
+        tmp.write_text(json.dumps(rec))
+        os.replace(tmp, self.done_file)
+
+    def invalidate(self) -> None:
+        if self.done_file.exists():
+            self.done_file.unlink()
+
+
+def atomic_write(path, data: str | bytes) -> None:
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    mode = "wb" if isinstance(data, bytes) else "w"
+    with open(tmp, mode) as f:
+        f.write(data)
+    os.replace(tmp, path)

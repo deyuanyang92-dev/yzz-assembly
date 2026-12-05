@@ -1,0 +1,114 @@
+"""Data structures (DESIGN 5.1). All JSON-serialisable via dataclasses.asdict."""
+from __future__ import annotations
+from dataclasses import dataclass, field
+
+
+@dataclass
+class GeneHit:
+    gene: str
+    node: str
+    start: int
+    end: int
+    strand: int          # +1 / -1
+    score: float
+    qcov: float
+    source: str          # diamond | nhmmer | mitom
+    nfrag: int = 1       # diamond fragments merged into this hit (>1: frameshift / split gene)
+
+
+@dataclass
+class TaxonVote:
+    verdict: str         # in | out | neutral
+    n_in: float = 0.0    # votes (length-weighted) for the requested taxon
+    n_out: float = 0.0
+    n_total: float = 0.0
+    best_taxon: str | None = None
+
+
+@dataclass
+class Node:
+    id: str
+    seq: str
+    length: int
+    depth: float = 1.0
+    depth_src: str = "none"   # tag the depth came from (dp, rd, SC, KC, RC, none)
+    circ_flag: bool = False
+    genes: list = field(default_factory=list)
+    taxon: TaxonVote | None = None
+    role: str = "unknown"     # mt | nuc | foreign | numt | unknown
+    copy: int = 0
+
+
+@dataclass
+class Edge:
+    u: str
+    us: int              # 1 = '+', 0 = '-'
+    v: str
+    vs: int
+    overlap: int = 0
+
+
+@dataclass
+class AsmGraph:
+    nodes: dict = field(default_factory=dict)
+    edges: list = field(default_factory=list)
+    source: str = "gfa"      # sdbg | gfa | fasta
+    has_reads: bool = False
+
+
+@dataclass
+class CircEvidence:
+    graph: bool = False        # E1: graph ring / terminal overlap / tandem
+    span_reads: int | None = None   # E2: reads anchored >= span_anchor on both sides of a junction (None: no reads)
+    method: str = ""           # graph | overlap | tandem | annotated | ""
+    conflict: bool = False
+    circular: str = "no"       # yes | unverified | hint | annotated | no   (DESIGN 5.6 verdict of this replicon)
+    clipped: int = 0           # reads clipped at the junction (E2 conflict evidence)
+    overlap: int = 0           # self-overlap length (bp) seen, strict or weak
+    identity: float = 0.0
+    period: int = 0            # tandem period (bp), 0 if none
+    copies: float = 0.0
+
+
+@dataclass
+class PathCand:
+    id: str = ""
+    seq: str = ""
+    length: int = 0
+    steps: list = field(default_factory=list)       # [(node, strand)]
+    circular_graph: bool = False
+    kind: str = "ring"         # ring | resolved | tandem | overlap | joined | linear | unresolved_part
+    genes: list = field(default_factory=list)
+    uniq_genes: int = 0
+    dup_genes: int = 0
+    walk_support: int = 0
+    depth: float = 0.0
+    rel_copy: float = 0.0
+    repeats: list = field(default_factory=list)     # [(start, end)] copy>=2 regions on seq (for repcheck)
+    expected_len: int = 0      # copy-implied length (tie-break 4), 0 = unknown
+    source: str = ""           # sdbg | contig
+    reason: str = ""           # preset partial reason (repeat_conflict for unresolved_part, circ_unverified for unjoined fragments)
+
+
+@dataclass
+class Replicon:
+    id: str = ""
+    best: PathCand | None = None
+    isoforms: list = field(default_factory=list)
+    circ: CircEvidence = field(default_factory=CircEvidence)
+    repcheck: str = "unchecked"   # ok | none | conflict | unresolved | unchecked
+    verdict: str = ""             # circle | partial | excluded (preliminary in S6; decide.py in S7 is final)
+    reason: str = ""
+    role: str = "mt"              # mt | minicircle | unassigned_circle
+    shared_with: str = ""
+    gene_completeness: dict = field(default_factory=dict)
+    variants: list = field(default_factory=list)
+    end_pileup: tuple | None = None
+    depth: float = 0.0
+    rel_copy: float = 0.0
+
+
+@dataclass
+class Walk:
+    read: str
+    steps: list = field(default_factory=list)

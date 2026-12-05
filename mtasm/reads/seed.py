@@ -1,0 +1,179 @@
+"""S8 seed (DESIGN 5.2): syncasm low-c unitigs -> diamond (ann, gencode 5) bait -> taxon vote; weak-seed fallback; protein seed."""
+from __future__ import annotations
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from mtasm import profile as prof, tools
+from mtasm.config import Params
+from mtasm.core import genes, taxon
+from mtasm.io.fastx import read_fastx, write_fasta
+from mtasm.reads import sample as smp
+
+
+@dataclass
+class SeedResult:
+    status: str = "ok"            # ok | foreign_only | not_found
+    bait_fa: str = ""
+    ids: list = field(default_factory=list)
+    lengths: dict = field(default_factory=dict)     # bait id -> length
+    weak: bool = False
+    taxon_unchecked: bool = False
+    n_unitigs: int = 0
+    n_hit: int = 0
+    groups: dict = field(default_factory=dict)      # foreign taxa seen (best-hit group -> span), for foreign_only
+    mode: str = "syncasm"
+    subset_frac: float = 1.0       # fraction of reads syncasm saw (syncasm_max_bases hash subset)
+    subset_fallback: str = ""      # subset verdict (foreign_only | not_found) that triggered the full-read re-run
+
+
+def parse_gfa_unitigs(gfa) -> list:
+    """[(name, seq, kc)] from S lines (KC:i: tag; 0 when absent)."""
+    out = []
+    with open(gfa) as f:
+        for l in f:
+            if l[0] != "S":
+                continue
+            t = l.rstrip("\n").split("\t")
+            kc = 0
+            for x in t[3:]:
+                if x.startswith("KC:i:"):
+                    kc = int(x[5:])
+            out.append((t[1], t[2], kc))
+    return out
+
+
+def select_unitigs(uts: list, min_len: int, min_kc_per_bp: float) -> list:
+    return [(n, s, kc) for n, s, kc in uts if len(s) >= min_len and kc / max(1, len(s)) >= min_kc_per_bp]
+
+
+def _hit_ids(fasta, p: Params, wd: Path, tag: str) -> set:
+    rows = genes.run_diamond(fasta, genes.db_dir(p) / "ann.dmnd", ["qseqid", "sseqid", "bitscore", "qstart", "qend"],
+                             p, wd / f"{tag}.dmd", log=wd / f"diamond_{tag}.log")
+    return {r[0] for r in rows}
+
+
+def _syncasm_threads(p: Params, reads) -> int:
+    """S10: syncasm_threads 0 = auto -> 1 thread on small inputs (S9), p.threads on big ones."""
+    if p.syncasm_threads > 0:
+        return min(p.threads, p.syncasm_threads)
+    try:
+        big = os.path.getsize(reads) >= p.syncasm_auto_bytes
+    except OSError:
+        big = False
+    return max(1, p.threads) if big else 1
+
+
+def _seed_syncasm_on(reads, p: Params, wd) -> SeedResult:
+    wd = Path(wd)
+    wd.mkdir(parents=True, exist_ok=True)
+    res = SeedResult()
+    with prof.seg("seed.syncasm"):
+        cp = tools.run(["syncasm", "-k", p.syncasm_k, "-c", p.syncasm_c, "-t", _syncasm_threads(p, reads), "--no-read-ec", "-o", wd / "sa", reads],
+                       log=wd / "syncasm.log", timeout=p.tool_timeout, check=False)
+    gfa = wd / "sa.utg.gfa"
+    if cp.returncode != 0 or not gfa.exists() or gfa.stat().st_size == 0:
+        if "empty syncmer graph" in (wd / "syncasm.log").read_text(errors="replace"):    # nothing repeats at -c 2: no mt signal
+            res.status = "not_found"
+            return res
+        raise tools.ToolError(f"syncasm failed (exit {cp.returncode}); see {wd / 'syncasm.log'}")
+    with prof.seg("seed.parse_gfa"):
+        uts = parse_gfa_unitigs(gfa)
+    res.n_unitigs = len(uts)
+    res.taxon_unchecked = not p.taxon
+    strong = select_unitigs(uts, p.seed_min_len, p.seed_min_kc_per_bp)
+    keep_set: set = set()
+    byname = {n: s for n, s, _ in uts}
+    if strong:
+        with prof.seg("seed.diamond_cand"):
+            write_fasta(wd / "cand.fa", [(n, s) for n, s, _ in strong], width=0)
+            hits = _hit_ids(wd / "cand.fa", p, wd, "cand")
+        res.n_hit = len(hits)
+        if hits:
+            if p.taxon:
+                write_fasta(wd / "bait_all.fa", [(n, byname[n]) for n in sorted(hits)], width=0)
+                with prof.seg("seed.taxon_vote"):
+                    votes = taxon.taxon_vote(wd / "bait_all.fa", p.taxon, p, wd)
+                keep_set = {n for n in hits if taxon.vote_of(votes, n).verdict == "in"}
+                if not keep_set:
+                    g: dict = {}
+                    for v in votes.values():
+                        if v.best_taxon:
+                            g[v.best_taxon] = g.get(v.best_taxon, 0) + v.n_total
+                    res.groups = g
+                    res.status = "foreign_only"
+                    return res
+            else:
+                keep_set = set(hits)
+    if not keep_set and not res.n_hit:
+        weak = select_unitigs(uts, p.weak_min_len, p.weak_min_kc_per_bp)
+        if weak:
+            write_fasta(wd / "weak.fa", [(n, s) for n, s, _ in weak], width=0)
+            hits = _hit_ids(wd / "weak.fa", p, wd, "weak")
+            if hits and p.taxon:
+                write_fasta(wd / "weak_hit.fa", [(n, byname[n]) for n in sorted(hits)], width=0)
+                votes = taxon.taxon_vote(wd / "weak_hit.fa", p.taxon, p, wd)
+                hits = {n for n in hits if taxon.vote_of(votes, n).verdict == "in"}
+            if hits:
+                keep_set, res.weak = hits, True
+    if not keep_set:
+        res.status = "not_found"
+        return res
+    ids = sorted(keep_set)
+    write_fasta(wd / "bait.fa", [(n, byname[n]) for n in ids], width=0)
+    res.ids, res.bait_fa = ids, str(wd / "bait.fa")
+    res.lengths = {n: len(byname[n]) for n in ids}
+    return res
+
+
+def seed_syncasm(reads, p: Params, wd) -> SeedResult:
+    """syncasm on a <= p.syncasm_max_bases hash subset of the reads (fixed-seed read-id hash, own salt "synsub" so it is independent of the level-1 sample);
+    a foreign_only / not_found verdict from the subset is re-checked on the full reads (the subset may miss a low-coverage host)."""
+    wd = Path(wd)
+    wd.mkdir(parents=True, exist_ok=True)
+    info: dict = {}
+    if p.syncasm_max_bases > 0 and os.path.exists(reads):      # a missing file fails in syncasm with its own message
+        with prof.seg("seed.subset"):
+            info = smp.sample([reads], wd / "synsub", p, max_bases=p.syncasm_max_bases, salt="synsub")
+    if info.get("sampled"):
+        res = _seed_syncasm_on(info["path"], p, wd / "synsub")
+        res.subset_frac = info["frac"]
+        if res.status == "ok":
+            return res
+        full = _seed_syncasm_on(reads, p, wd)
+        full.subset_frac, full.subset_fallback = info["frac"], res.status
+        return full
+    return _seed_syncasm_on(reads, p, wd)
+
+
+def seed_protein(reads, p: Params, wd) -> SeedResult:
+    """--seed protein: diamond directly on a fixed-seed subsample of p.protein_seed_bases; hit reads are the bait."""
+    wd = Path(wd)
+    wd.mkdir(parents=True, exist_ok=True)
+    res = SeedResult(mode="protein", taxon_unchecked=not p.taxon)
+    info = smp.sample([reads], wd / "psample", p, max_bases=p.protein_seed_bases, salt="psample")
+    recs = list(read_fastx(info["path"]))
+    write_fasta(wd / "psample.fa", [(r.name, r.seq) for r in recs], width=0)
+    res.n_unitigs = len(recs)
+    hits = _hit_ids(wd / "psample.fa", p, wd, "prot")
+    res.n_hit = len(hits)
+    seqs = {r.name: r.seq for r in recs}
+    if hits and p.taxon:
+        write_fasta(wd / "prot_hit.fa", [(n, seqs[n]) for n in sorted(hits)], width=0)
+        votes = taxon.taxon_vote(wd / "prot_hit.fa", p.taxon, p, wd)
+        kept = {n for n in hits if taxon.vote_of(votes, n).verdict == "in"}
+        if not kept:
+            res.status = "foreign_only"
+            return res
+        hits = kept
+    if not hits:
+        res.status = "not_found"
+        return res
+    ids = sorted(hits, key=lambda n: (-len(seqs[n]), n))[: p.protein_seed_max_reads]
+    write_fasta(wd / "bait.fa", [(n, seqs[n]) for n in ids], width=0)
+    res.ids, res.bait_fa = ids, str(wd / "bait.fa")
+    res.lengths = {n: len(seqs[n]) for n in ids}
+    return res
+
+
+def seed(reads, p: Params, wd, mode: str = "syncasm") -> SeedResult:
+    return seed_protein(reads, p, wd) if mode == "protein" else seed_syncasm(reads, p, wd)
