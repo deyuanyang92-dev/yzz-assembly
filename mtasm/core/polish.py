@@ -26,13 +26,36 @@ def _hp(seq: str, pos: int, p: Params) -> bool:
     return n >= p.polish_hp_min_run
 
 
+def coverage_from_ranges(L: int, ranges) -> np.ndarray:
+    """cov[x % L] += 1 for every x in [t, t+n) over all (t, n) in ranges, as one difference-array pass (PERF 5a). A range longer than L
+    wraps and counts positions repeatedly, exactly like the per-base loop it replaces (read longer than the circle, see DESIGN 1b)."""
+    if L <= 0:
+        return np.zeros(0, np.int64)
+    r = np.asarray(ranges, dtype=np.int64).reshape(-1, 2)
+    t, n = r[:, 0], r[:, 1]
+    keep = n > 0
+    t, n = t[keep], n[keep]
+    base = int((n // L).sum())
+    rem = n % L
+    s = t % L
+    e = s + rem
+    diff = np.zeros(L + 1, np.int64)
+    m = rem > 0
+    np.add.at(diff, s[m], 1)
+    wrap = m & (e > L)
+    np.add.at(diff, np.where(wrap, L, e)[m], -1)          # up to the end (or the plain end when not wrapping)
+    np.add.at(diff, np.zeros(int(wrap.sum()), np.int64), 1)  # wrapped part starts at 0 ...
+    np.add.at(diff, (e - L)[wrap], -1)                    # ... and ends at e - L
+    return base + np.cumsum(diff[:L])
+
+
 def _round(seq: str, reads, p: Params, workdir=None) -> tuple:
     """One voting round. Returns (new_seq, stats dict)."""
     L = len(seq)
     rl = circ._reads_list(reads)
     pad = circ.pad_for(rl, p)
     pafs = circ.map_reads({"ref": circ.ext_seq(seq, pad)}, reads, p, workdir=workdir)["ref"]
-    cov = np.zeros(L, np.int64)
+    spans: list = []                       # (start, length) of every covered stretch; counted in one numpy pass below
     sub: dict = defaultdict(Counter)       # pos -> alt base counts
     dele: Counter = Counter()              # pos -> reads with this base deleted
     ins: dict = defaultdict(Counter)       # pos (insert before) -> inserted sequence counts
@@ -43,20 +66,20 @@ def _round(seq: str, reads, p: Params, workdir=None) -> tuple:
         for op, arg in parse_cs(a.tags["cs"]):
             if op in "=:":
                 n = len(arg) if op == "=" else arg
-                for x in range(t, t + n):
-                    cov[x % L] += 1
+                spans.append((t, n))
                 t += n
             elif op == "*":
-                cov[t % L] += 1
+                spans.append((t, 1))
                 sub[t % L][arg[1]] += 1
                 t += 1
             elif op == "-":
+                spans.append((t, len(arg)))
                 for x in range(t, t + len(arg)):
-                    cov[x % L] += 1
                     dele[x % L] += 1
                 t += len(arg)
             elif op == "+":
                 ins[t % L][arg] += 1
+    cov = coverage_from_ranges(L, spans)
     edits = []                              # (pos, kind, payload)
     nsub = ndel = nins = 0
     for pos, c in sub.items():

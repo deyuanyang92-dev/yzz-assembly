@@ -8,8 +8,8 @@ coverage noise). Every threshold lives in config.Params.
 """
 from __future__ import annotations
 import tempfile
-from collections import Counter
-from dataclasses import dataclass
+from collections import Counter, OrderedDict
+from dataclasses import dataclass, replace as dc_replace
 from pathlib import Path
 import numpy as np
 from mtasm import tools
@@ -110,8 +110,30 @@ def _shift_candidates(seq: str, p: Params) -> list:
     return res
 
 
+_SO_CACHE: "OrderedDict" = OrderedDict()   # (seq, all Params values) -> list[SelfOv]; pure function, so safe to reuse
+_SO_CACHE_MAX = 4                                # a 500 kb sequence is ~0.5 MB as a key; keep only the latest few
+
+
 def self_overlaps(seq: str, p: Params) -> list:
-    """All shifts (ascending) with enough k-mer votes, each with identity of the implied overlap."""
+    """All shifts (ascending) with enough k-mer votes, each with identity of the implied overlap. Cached by (seq, Params values):
+    circ_evidence, tandem_cut, terminal_overlap, weak_overlap and decide.is_dimer all ask for the same sequence (PERF 5b)."""
+    try:
+        key = (seq, tuple(vars(p).values()))
+        hash(key)
+    except TypeError:
+        return _self_overlaps(seq, p)
+    hit = _SO_CACHE.get(key)
+    if hit is None:
+        hit = _self_overlaps(seq, p)
+        _SO_CACHE[key] = hit
+        while len(_SO_CACHE) > _SO_CACHE_MAX:
+            _SO_CACHE.popitem(last=False)
+    else:
+        _SO_CACHE.move_to_end(key)
+    return [dc_replace(o) for o in hit]
+
+
+def _self_overlaps(seq: str, p: Params) -> list:
     L = len(seq)
     out = []
     for sh in _shift_candidates(seq, p):

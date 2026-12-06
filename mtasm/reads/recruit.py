@@ -2,6 +2,8 @@
 p.recruit_rounds rounds; the caller's check() decides early stop (closed ring) and supplies the next bait."""
 from __future__ import annotations
 import gzip
+import shutil
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from mtasm import profile as prof, tools
@@ -59,8 +61,80 @@ class RecruitResult:
     round_log: list = field(default_factory=list)
 
 
+def _fastq_blocks(reads, bufsize: int = 1 << 24):
+    """Yield raw byte blocks of the (possibly gzipped) file. A .gz is decompressed by a pigz / gzip subprocess when one exists: decoding is
+    ~90% of the cost of _write_reads, and the child runs concurrently with the Python scan that follows (PERF 5c)."""
+    if str(reads).endswith(".gz"):
+        exe = shutil.which("pigz") or shutil.which("gzip")
+        if exe:
+            pr = subprocess.Popen([exe, "-dc", str(reads)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+            try:
+                while True:
+                    blk = pr.stdout.read(bufsize)
+                    if not blk:
+                        break
+                    yield blk
+            finally:
+                pr.stdout.close()
+                err = pr.stderr.read().decode(errors="replace")
+                pr.stderr.close()
+                rc = pr.wait()
+            if rc != 0:
+                raise RuntimeError(f"{exe} -dc {reads} failed (exit {rc}): {err.strip()[:200]}")
+            return
+        with gzip.open(reads, "rb") as fi:
+            while True:
+                blk = fi.read(bufsize)
+                if not blk:
+                    return
+                yield blk
+    with open(reads, "rb") as fi:
+        while True:
+            blk = fi.read(bufsize)
+            if not blk:
+                return
+            yield blk
+
+
 def _write_reads(reads, ids: set, out) -> tuple:
-    """Copy the FASTQ records whose id is in ids (binary line scan, no per-base decoding); FASTA input falls back to read_fastx."""
+    """Copy the FASTQ records whose id is in ids; output is byte-identical to _write_reads_ref. Block scan: whole blocks are split into
+    lines once and every 4th line is tested, instead of four readline calls per record. FASTA input falls back to read_fastx."""
+    n = b = 0
+    tmp = Path(str(out) + ".tmp")
+    op = gzip.open if str(reads).endswith(".gz") else open
+    with op(reads, "rb") as fi:
+        fastq = fi.read(1) == b"@"
+    if not fastq:
+        return _write_reads_ref(reads, ids, out)
+    want = {i.encode() for i in ids}
+    rest = b""
+    with open(tmp, "wb") as fo:
+        for blk in _fastq_blocks(reads):
+            lines = (rest + blk).split(b"\n")
+            m = (len(lines) - 1) // 4 * 4          # complete records; the tail (partial lines included) waits for the next block
+            rest = b"\n".join(lines[m:])
+            hs = lines[0:m:4]
+            for k, h in enumerate(hs):
+                i = h[1:].split(None, 1)
+                if i and i[0] in want:
+                    s = lines[4 * k + 1]
+                    n += 1
+                    b += len(s.strip())
+                    fo.write(b"@" + i[0] + b"\n" + s + b"\n" + lines[4 * k + 2] + b"\n" + lines[4 * k + 3] + b"\n")
+        if rest.strip(b"\n"):                       # last record without trailing newline(s)
+            lines = rest.split(b"\n")
+            if len(lines) >= 4:
+                i = lines[0][1:].split(None, 1)
+                if i and i[0] in want:
+                    n += 1
+                    b += len(lines[1].strip())
+                    fo.write(b"@" + i[0] + b"\n" + lines[1] + b"\n" + lines[2] + b"\n" + lines[3] + b"\n")
+    tmp.replace(out)
+    return n, b
+
+
+def _write_reads_ref(reads, ids: set, out) -> tuple:
+    """Reference implementation (binary line scan, no per-base decoding), kept for the equality test and for FASTA input."""
     n = b = 0
     tmp = Path(str(out) + ".tmp")
     want = {i.encode() for i in ids}
