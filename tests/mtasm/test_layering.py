@@ -1,4 +1,4 @@
-"""Package layering (DESIGN_GFA 7.3.2): io/ and sdbg/ never import mtasm.core; core imports sdbg only inside functions of paths.py / graphcand.py (the latter found by this scan, not listed in DESIGN 7.3.2)."""
+"""Package layering (DESIGN_GFA 7.3.2): io/ and sdbg/ never import mtasm.core; core imports sdbg only inside functions of paths.py / graphcand.py (both listed in DESIGN 7.3.2)."""
 import ast
 from pathlib import Path
 import mtasm
@@ -70,3 +70,37 @@ def test_deduplicated_helpers_are_reexported():
     from mtasm.reads import seed
     assert canon.revcomp is fastx.revcomp
     assert seed.parse_gfa_unitigs is gfa.parse_gfa_unitigs
+
+
+def test_core_init_light_exports():
+    """DESIGN_GFA Step 5: from mtasm.core import Params, PathCand, estimate_copy, propagate_copy; core/__init__ imports
+    only the standard-library modules config / model / copynum (no io, sdbg, numpy at package import)."""
+    from mtasm.core import Params, PathCand, estimate_copy, propagate_copy
+    import mtasm.config, mtasm.model, mtasm.copynum
+    assert Params is mtasm.config.Params and PathCand is mtasm.model.PathCand
+    assert estimate_copy is mtasm.copynum.estimate_copy and propagate_copy is mtasm.copynum.propagate_copy
+    mods = {m for m, _ in _imports(PKG / "core" / "__init__.py", "mtasm.core") if "." in m and m.count(".") == 1}
+    assert mods == {"mtasm.config", "mtasm.model", "mtasm.copynum"}
+
+
+def test_canon_iupac_reverse_complement():
+    """revcomp lives in io/fastx (dedup): IUPAC ambiguity codes other than N are complemented, not kept; canon() flipping
+    a ring whose COX1 lies on the - strand therefore complements them too."""
+    from mtasm.core import canon as cn
+    from mtasm.model import GeneHit
+    assert cn.revcomp("ACGTRYKMBDHVSWN") == "NWSBDHVKMRYACGT"
+    assert cn.revcomp("rykmbdhvswn") == "nwsbdhvkmry"
+    mark = "ATGACCCGATTAGGCTTACGATCGGATCCTAGGCATTAGCCAT"
+    body = "ACGT" * 50 + "RYKMBDHVSWN" + "GATC" * 50
+    ring = body + cn.revcomp(mark)                        # COX1 marker on the - strand
+
+    def loc(seq):
+        j = seq.find(mark)
+        if j >= 0:
+            return [GeneHit("COX1", "q", j, j + len(mark), 1, 100.0, 1.0, "fake")]
+        j = seq.find(cn.revcomp(mark))
+        return [GeneHit("COX1", "q", j, j + len(mark), -1, 100.0, 1.0, "fake")] if j >= 0 else []
+    r = cn.canon(ring.lower(), locate=loc)
+    assert r.canon == "ok" and r.flipped and r.seq.startswith(mark)
+    assert r.seq == mark + cn.revcomp(body)
+    assert "NWSBDHVKMRY" in r.seq and "RYKMBDHVSWN" not in r.seq
