@@ -84,7 +84,6 @@ class Params:
     diamond_extra: tuple = ()               # e.g. ("--sensitive",): finds short PCGs (ND4L) in whole molecules; slower
     taxon_in_frac: float = 0.5      # majority vote
     max_mt_len: int = 60_000
-    min_mt_len: int = 5_000
     numt_gene_frac: float = 0.3
     numt_flank: int = 10_000
     numt_rule: str = "strict"           # R7 H2: strict = NUMT exclusion needs known depth (both > 0, < 0.5 x circle), a gene-free
@@ -110,8 +109,6 @@ class Params:
     end_pileup_min: int = 3
     end_pileup_frac: float = 0.2
     end_pileup_window: int = 50
-    self_repeat_len: int = 1000
-    self_repeat_identity: float = 0.98
     repcheck_flank: int = 500
     repcheck_abs: int = 50
     repcheck_rel: float = 0.02
@@ -203,8 +200,129 @@ class Params:
         return dataclasses.asdict(self)
 
     def hash(self) -> str:
+        """Hash of every field: the run-level status.json 'param_hash' (unchanged meaning)."""
         s = json.dumps(self.as_dict(), sort_keys=True, default=str)
         return hashlib.sha1(s.encode()).hexdigest()[:12]
+
+    def stage_hash(self, stage: str) -> str:
+        """Step 6: hash of the fields that stage consumes (STAGE_FIELDS[stage]), so --resume reruns only the stages a changed
+        parameter can affect. An unknown stage name falls back to the full hash (never under-hashes)."""
+        names = STAGE_FIELDS.get(stage)
+        if names is None:
+            return self.hash()
+        d = self.as_dict()
+        s = json.dumps({"stage_hash_v": STAGE_HASH_VERSION, "stage": stage, **{k: d[k] for k in sorted(names)}},
+                       sort_keys=True, default=str)
+        return hashlib.sha1(s.encode()).hexdigest()[:12]
+
+    def stage_hashes(self) -> dict:
+        return {s: self.stage_hash(s) for s in STAGE_ORDER}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Step 6 (R7): per-stage parameter hashes. Each stage's .done holds the hash of the fields in STAGE_FIELDS[stage] only.
+#
+# Rule: a stage's set = the fields read by the code that stage runs (its OWN set) + the sets of every stage upstream of it
+# (cumulative along sample -> seed -> recruit -> flye -> core). Upstream changes already reach a downstream stage through its
+# input-file stats (Stage.done compares size + mtime), but the cumulative rule also covers the cases where that link is weak:
+# core run after a terminal seed / recruit state has no input files, and a rewritten file of the same size within the same
+# second has the same stat. Erring towards too many fields only costs a rerun; a missing field silently reuses a stale result.
+# Which code each stage runs (pipeline.py):
+#   sample  : reads/sample.py, reads/fastsample.py
+#   seed    : reads/seed.py (syncasm / protein seed) -> core/genes.py (diamond, nhmmer), core/taxon.py
+#   recruit : reads/recruit.py (minimap2 rounds) + the early-stop check (pipeline.run_reads.check): sdbg/graph.py, sdbg/thread.py,
+#             copynum.py, core/paths.py (candidates_from_sdbg, annotate_cands) -> core/circ.py, core/repcheck.py, core/genes.py
+#   flye    : asm/flye.py (only with --assembler flye)
+#   core    : everything that builds result.json: sdbg, thread, paths, circ, repcheck, graphcand, contigs/*, decide, polish,
+#             canon, pipeline._core / _core_graph (also the core stage of 'mtasm contigs', which has no upstream stage)
+# Export (writer, annot, mitofinder, status) is not a cached stage: it is redone on every run / mtasm export.
+# tests/mtasm/test_stage_hash.py scans mtasm/ (AST) and fails when a module reads a field that is not in the set of every
+# stage that runs it, or when a Params field is in no set and not in NO_RESULT_FIELDS.
+# ---------------------------------------------------------------------------------------------------------------------
+STAGE_HASH_VERSION = 1
+STAGE_ORDER = ("sample", "seed", "recruit", "flye", "core")
+
+_GENE_FIELDS = frozenset({        # core/genes.py + core/taxon.py: used by seed, recruit (check) and core
+    "db_dir", "diamond_F", "diamond_evalue", "diamond_extra", "diamond_threads", "diamond_auto_bytes", "gencode", "taxon",
+    "n_pcg", "n_rrna", "pcg_names", "rrna_names", "pcg_join_gap", "pcg_min_qcov", "pcg_rescue_masked",
+    "rrna_default_phylum", "rrna_evalue", "rrna_hmm_dir", "rrna_join_gap", "rrna_min_cover", "rrna_order_tol",
+    "taxon_depth_index", "taxon_in_frac"})
+
+STAGE_OWN_FIELDS: dict = {
+    # fixed-seed sampler: target size, random seed, size probe. Backend / decompressor / workers write identical output
+    # (test_s11_sampler, test_sample_salt) and are in NO_RESULT_FIELDS, so changing -t never resamples.
+    "sample": frozenset({"max_input_bases", "seed", "size_probe_bytes"}),
+    # threads / syncasm_threads / syncasm_auto_bytes / diamond_threads: syncasm's multi-thread output is not verified to be
+    # identical to 1 thread, so the thread choice is hashed from seed on (conservative).
+    "seed": frozenset({"syncasm_k", "syncasm_c", "syncasm_threads", "syncasm_auto_bytes", "syncasm_max_bases", "threads",
+                       "seed_min_len", "seed_min_kc_per_bp", "weak_min_len", "weak_min_kc_per_bp",
+                       "protein_seed_bases", "protein_seed_max_reads"}) | _GENE_FIELDS,
+    "recruit": frozenset({
+        # reads/recruit.py
+        "map_preset", "recruit_w", "recruit_rounds", "recruit_min_block", "recruit_min_identity", "recruit_cover_frac",
+        "recruit_end_slack", "recruit_short_frac", "max_depth", "target_depth", "min_depth",
+        # early-stop check: a closed ring >= screen_min in the sDBG of the recruited reads; else next bait from candidates
+        "screen_min",
+        # sdbg/graph.py
+        "sync_k", "sync_s", "sync_delta", "sdbg_ell", "min_abs", "rel_min", "tip_len_mult", "tip_rel", "bubble_rel",
+        "bubble_collapse_homologous", "bubble_len_tol_abs", "bubble_len_tol_rel", "sdbg_depth_top_bp", "sdbg_depth_top_min",
+        "bubble_min_shared", "bubble_min_interior", "sdbg_harvest", "sdbg_harvest_min_reads", "sdbg_dup_jaccard",
+        "sdbg_dup_len_tol", "sdbg_harvest_cover", "sdbg_rounds", "sdbg_scale_keep_frac",
+        # sdbg/thread.py, copynum.py
+        "min_thread", "conflict_frac", "thread_min_rel_depth", "thread_max_steps_mult",
+        # core/paths.py
+        "gene_min_node_len", "cand_min_len", "depth_min_mapq", "het_min", "het_min_reads", "het_sv_len_tol", "het_window",
+        "sv_isoform_freq", "sv_min_len", "join_k", "join_min_len", "join_min_votes", "join_overlap_max",
+        "minicircle_depth_range", "minicircle_shared_identity", "minicircle_shared_len", "redundant_cov", "redundant_identity",
+        # core/circ.py (all of it: paths calls into circ)
+        "overlap_min", "overlap_max", "overlap_identity", "tandem_min_copies", "tandem_identity", "span_anchor",
+        "span_min_reads", "clip_conflict_frac", "rotate_pad", "end_pileup_min", "end_pileup_frac", "end_pileup_window",
+        "anchor_k", "anchor_step", "anchor_span", "anchor_min_votes", "self_shift_merge", "ident_window", "ident_slack",
+        "ident_indel_penalty", "lowc_min_distinct4", "hint_min_overlap", "hint_min_identity", "clip_min", "clip_window",
+        "end_zone", "end_cross_frac",
+        # core/repcheck.py
+        "repcheck_flank", "repcheck_abs", "repcheck_rel", "repcheck_min_reads"}),
+    # asm/flye.py: --pacbio-hifi / --nano-hq
+    "flye": frozenset({"platform"}),
+    "core": frozenset({
+        # core/graphcand.py (graph path) + contigs/screen.py, contigs/load.py
+        "bubble_arm_min_shared", "graph_ring_trim", "screen_max",
+        # core/decide.py
+        "max_mt_len", "numt_gene_frac", "numt_flank", "numt_rule", "dimer_min_period", "dimer_identity",
+        # core/polish.py
+        "polish_rounds", "polish_min_cov", "polish_min_frac", "polish_homopolymer_frac", "polish_hp_min_run",
+        # core/canon.py
+        "canon_skip_clean", "canon_passes", "canon_stable_tol"}),
+}
+
+# Fields in no stage hash, with the reason they cannot change a cached stage's result.
+NO_RESULT_FIELDS: dict = {
+    "sample_backend": "sampler implementation; output identical by design (test_s11_sampler)",
+    "sample_decomp": "decompressor choice; same bytes",
+    "sample_rgz_threads": "rapidgzip thread cap; same bytes",
+    "sample_workers": "parallel sampler; output identical to serial (S10)",
+    "tool_timeout": "a timeout fails the run (status=error), it never yields a different cached result",
+    "subproc_version_timeout": "tool --version probes for status.json only",
+    "max_cpu_sec": "budget; when exceeded the core hash gets the '|resource_limit' terminal suffix (pipeline.run_reads)",
+    "annotate_partial": "export only; export is not cached and reruns every time",
+    "gene_coord_tol": "unit-test tolerance (tests/mtasm/test_genes_taxon.py); not read by mtasm",
+}
+
+# Fields a stage reads but that cannot change that stage's output (they are hashed from a later stage on).
+STAGE_EXEMPT: dict = {
+    "sample": {"threads": "only picks decompressor threads / sampler workers; output identical (S10, S11)"},
+}
+
+
+def _cumulative() -> dict:
+    out, acc = {}, frozenset()
+    for s in STAGE_ORDER:
+        acc = acc | STAGE_OWN_FIELDS[s]
+        out[s] = acc
+    return out
+
+
+STAGE_FIELDS: dict = _cumulative()
 
 
 @dataclass

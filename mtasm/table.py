@@ -10,7 +10,7 @@ DEFAULT_FIELDS = ["status", "kind", "exit_code", "n_circles", "n_partial", "n_un
 VIRTUAL = {"lengths": ("replicons", "length"), "depths": ("replicons", "depth")}
 # top-level keys a status.json can carry (export/status.py build + REQUIRED_KEYS + writer / pipeline additions);
 # a dotted field is valid when its first component is one of these
-TOP_KEYS = {"status", "kind", "prefix", "reasons", "stages", "param_hash", "params", "evidence", "tool_calls", "total_cpu",
+TOP_KEYS = {"status", "kind", "prefix", "reasons", "stages", "param_hash", "stage_hashes", "params", "evidence", "tool_calls", "total_cpu",
             "total_wall", "tool_versions", "annotate", "export", "exit_code", "replicons", "n_circles", "n_partial",
             "n_unresolved", "annotation", "fallbacks", "outputs", "graph", "work_cleaned", "warnings", "profile", "error"}
 _MISSING = object()

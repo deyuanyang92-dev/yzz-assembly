@@ -165,7 +165,10 @@ def test_pipeline_resume_skips_done_stages(fixtures_dir, tmp_path):
     st = json.loads((out / "status.json").read_text())
     assert all(v.get("skipped") for v in st["stages"].values()), st["stages"]
     assert (out / "a_mt_circles.fasta").read_text() == first
-    assert run_reads([inp], out, Params(threads=2, polish_rounds=1), resume=True, prefix="a") == 0      # params hash changed: nothing is reused
+    assert run_reads([inp], out, Params(threads=2, polish_rounds=1), resume=True, prefix="a") == 0      # Step 6: core-only param
+    st = json.loads((out / "status.json").read_text())
+    assert {k for k, v in st["stages"].items() if not v.get("skipped")} == {"core"}, st["stages"]
+    assert run_reads([inp], out, Params(threads=2, polish_rounds=1, seed=2), resume=True, prefix="a") == 0   # sample param: nothing reused
     st = json.loads((out / "status.json").read_text())
     assert not any(v.get("skipped") for v in st["stages"].values())
 

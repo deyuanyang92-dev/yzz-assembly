@@ -37,14 +37,18 @@ class Run:
         self.work.mkdir(parents=True, exist_ok=True)
         self.p, self.resume, self.prefix = p, resume, prefix
         self.status: dict = {"status": "running", "kind": "none", "prefix": prefix, "reasons": [], "stages": {},
-                             "param_hash": p.hash(), "params": p.as_dict(), "evidence": {}}
+                             "param_hash": p.hash(), "stage_hashes": {}, "params": p.as_dict(), "evidence": {}}
         self.t0, self.c0 = time.time(), _cpu()
         self.inputs: list = []
         self._stages: dict = {}                      # name -> (Stage, fn) of every stage seen so far (producers for restore_pruned)
 
     def stage(self, name, inputs=(), outputs=(), extra: str = ""):
-        """extra: stage-specific parameters that are not in Params (e.g. seed_mode); they join the params hash of this stage only."""
-        return Stage(self.work, name, inputs, outputs, self.p.hash() + (f"|{extra}" if extra else ""))
+        """Step 6: the stage's .done holds p.stage_hash(name) (only the fields this stage and its upstream consume, config.STAGE_FIELDS).
+        extra: stage-specific parameters that are not in Params (e.g. seed_mode); they join the params hash of this stage only.
+        status.json 'stage_hashes' records each stage's hash (before a terminal suffix) for debugging --resume."""
+        h = self.p.stage_hash(name) + (f"|{extra}" if extra else "")
+        self.status["stage_hashes"][name] = h
+        return Stage(self.work, name, inputs, outputs, h)
 
     def _unprune(self) -> None:
         """Drop from work/PRUNED.json every path that exists again."""

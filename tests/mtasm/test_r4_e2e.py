@@ -6,8 +6,8 @@ from mtasm.io.fastx import read_fastx
 from mtasm.pipeline import run_export, run_reads
 
 
-def _run(fx, out, name="a", prefix=None, inputs=None, **kw):
-    rc = run_reads(inputs or [str(fx / name / "reads.fq")], out, Params(threads=2), prefix=prefix or name, **kw)
+def _run(fx, out, name="a", prefix=None, inputs=None, p=None, **kw):
+    rc = run_reads(inputs or [str(fx / name / "reads.fq")], out, p or Params(threads=2), prefix=prefix or name, **kw)
     return rc, json.loads((out / "status.json").read_text())
 
 
@@ -71,3 +71,37 @@ def test_seed_mode_change_reruns_seed(fixtures_dir, tmp_path):
     rc2, st2 = _run(fixtures_dir, out, inputs=ins, resume=True, seed_mode="protein")
     assert st2["status"] != "error" and "skipped" not in st2["stages"]["seed"] and st2["stages"]["sample"].get("regenerated_for") == "seed"
     assert st2["evidence"]["seed_mode"] == "protein"
+
+
+# ---- Step 6 (R7): per-stage params hash (config.STAGE_FIELDS) on --resume
+@pytest.mark.parametrize("kw", [{"polish_rounds": 3}, {"canon_skip_clean": False}])
+def test_stage_hash_resume_core_only(fixtures_dir, tmp_path, kw):
+    """A core-only parameter change reruns only core: sample / seed / recruit are skipped, even with reads.fq pruned (--keep 1)."""
+    out, ins = tmp_path / "o", _split(fixtures_dir, tmp_path)
+    rc, st = _run(fixtures_dir, out, inputs=ins)
+    assert rc == 0 and not (out / "work/sample/reads.fq").exists()
+    assert set(st["stage_hashes"]) >= {"sample", "seed", "recruit", "core"} and st["param_hash"]
+    rc2, st2 = _run(fixtures_dir, out, inputs=ins, resume=True, p=Params(threads=2, **kw))
+    assert rc2 == 0 and st2["status"] == st["status"] != "error"
+    for s in ("sample", "seed", "recruit"):
+        assert st2["stages"][s] == {"skipped": True}, (s, st2["stages"][s])
+        assert st2["stage_hashes"][s] == st["stage_hashes"][s]
+    assert "skipped" not in st2["stages"]["core"] and "wall" in st2["stages"]["core"]
+    assert st2["stage_hashes"]["core"] != st["stage_hashes"]["core"] and st2["param_hash"] != st["param_hash"]
+    assert not (out / "work/sample/reads.fq").exists()                       # nothing upstream was regenerated
+
+
+def test_stage_hash_resume_recruit_restores_pruned(fixtures_dir, tmp_path):
+    """recruit_rounds changed after --keep 1 pruned work/sample/reads.fq: restore_pruned regenerates sample for recruit, then
+    recruit and core rerun; seed stays skipped; no FileNotFoundError / PrunedInputMissing."""
+    out, ins = tmp_path / "o", _split(fixtures_dir, tmp_path)
+    rc, st = _run(fixtures_dir, out, inputs=ins)
+    assert rc == 0 and not (out / "work/sample/reads.fq").exists()
+    rc2, st2 = _run(fixtures_dir, out, inputs=ins, resume=True, p=Params(threads=2, recruit_rounds=Params().recruit_rounds + 1))
+    assert rc2 == 0 and st2["status"] == st["status"] != "error", st2.get("error")
+    assert st2["stages"]["sample"].get("regenerated_for") == "recruit"
+    assert st2["stages"]["seed"] == {"skipped": True}
+    for s in ("recruit", "core"):
+        assert "skipped" not in st2["stages"][s] and "wall" in st2["stages"][s], (s, st2["stages"][s])
+    assert st2["stage_hashes"]["recruit"] != st["stage_hashes"]["recruit"]
+    assert st2["stage_hashes"]["sample"] == st["stage_hashes"]["sample"] and st2["stage_hashes"]["seed"] == st["stage_hashes"]["seed"]
