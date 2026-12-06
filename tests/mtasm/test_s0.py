@@ -35,6 +35,13 @@ def test_stage_resume(tmp_path):
     assert not stage.Stage(tmp_path / "work", "a", [inp], [out], "h2").done()   # params changed
     inp.write_text("xx")
     assert not stage.Stage(tmp_path / "work", "a", [inp], [out], "h1").done()   # input changed
+    inp.write_text("x")
+    s = stage.Stage(tmp_path / "work", "b", [inp], [out], "h1", code_hash="c1")
+    s.mark()
+    assert stage.Stage(tmp_path / "work", "b", [inp], [out], "h1", code_hash="c1").done()
+    assert not stage.Stage(tmp_path / "work", "b", [inp], [out], "h1", code_hash="c2").done()   # P0-8: same params, other code
+    s3 = stage.Stage(tmp_path / "work", "b", [inp], [out], "h1", code_hash="c2", ignore_code=True)
+    assert s3.done() and s3.code_mismatch == "c1"
 
 def test_cli_parse_and_doctor(capsys):
     ap = cli.build_parser()

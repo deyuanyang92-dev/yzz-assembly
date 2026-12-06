@@ -3,6 +3,7 @@ Resumable: work/<stage>/.done (Stage). The core stage's result is stored as work
 without recomputation. Only clean terminal states exit 0; an internal failure writes status=error and exits 3."""
 from __future__ import annotations
 import dataclasses
+import hashlib
 import json
 import os
 import sys
@@ -12,8 +13,9 @@ import resource
 import time
 import traceback
 from pathlib import Path
-from mtasm import profile as prof, tools
-from mtasm.config import Params
+from mtasm import profile as prof, provenance, tools
+from mtasm import __version__
+from mtasm.config import Params, STAGE_FIELDS
 from mtasm import genes
 from mtasm.core import canon as cn, decide as dc, paths, polish as pl
 from mtasm.io.fastx import read_fastx, write_fasta
@@ -32,13 +34,18 @@ def _rss_mb() -> float:
 
 
 class Run:
-    def __init__(self, outdir, p: Params, resume: bool, prefix: str):
+    def __init__(self, outdir, p: Params, resume: bool, prefix: str, ignore_code: bool = False):
         self.out = Path(outdir)
         self.work = self.out / "work"
         self.work.mkdir(parents=True, exist_ok=True)
         self.p, self.resume, self.prefix = p, resume, prefix
         self.status: dict = {"status": "running", "kind": "none", "prefix": prefix, "reasons": [], "stages": {},
                              "param_hash": p.hash(), "stage_hashes": {}, "params": p.as_dict(), "evidence": {}}
+        self.ignore_code = ignore_code
+        self.code_hashes = provenance.stage_code_hashes()
+        self.db = provenance.db_fingerprint(p)
+        self.status.update(mtasm_version=__version__, code_hashes=dict(self.code_hashes), code_hash=provenance.code_hash_all(),
+                           db=self.db, resume_ignore_code=bool(ignore_code))
         self.t0, self.c0 = time.time(), _cpu()
         self.inputs: list = []
         self._stages: dict = {}                      # name -> (Stage, fn) of every stage seen so far (producers for restore_pruned)
@@ -47,9 +54,13 @@ class Run:
         """Step 6: the stage's .done holds p.stage_hash(name) (only the fields this stage and its upstream consume, config.STAGE_FIELDS).
         extra: stage-specific parameters that are not in Params (e.g. seed_mode); they join the params hash of this stage only.
         status.json 'stage_hashes' records each stage's hash (before a terminal suffix) for debugging --resume."""
-        h = self.p.stage_hash(name) + (f"|{extra}" if extra else "")
+        h = self.p.stage_hash(name)
+        if "db_dir" in STAGE_FIELDS.get(name, ()) or name not in STAGE_FIELDS:      # P0-8: DB fingerprint (never ignorable)
+            h = hashlib.sha1(f"{h}|db={self.db['fingerprint']}".encode()).hexdigest()[:12]
+        h += f"|{extra}" if extra else ""
         self.status["stage_hashes"][name] = h
-        return Stage(self.work, name, inputs, outputs, h)
+        code = self.code_hashes.get(name, self.code_hashes["core"])
+        return Stage(self.work, name, inputs, outputs, h, code_hash=code, ignore_code=self.ignore_code)
 
     def _unprune(self) -> None:
         """Drop from work/PRUNED.json every path that exists again."""
@@ -97,6 +108,12 @@ class Run:
         self._stages[name] = (st, fn)
         if self.resume and st.done():
             self.status["stages"][name] = {"skipped": True}
+            if st.code_mismatch is not None:
+                was, now = st.code_mismatch, st.code_hash
+                self.status["stages"][name]["code_mismatch_ignored"] = {"was": was, "now": now}
+                msg = f"--resume-ignore-code: reusing stage '{name}' computed by other code ({was} != {now})"
+                self.status.setdefault("warnings", []).append(msg)
+                print(f"mtasm: warning: {msg}", file=sys.stderr, flush=True)
             return False
         self.restore_pruned(st)
         miss = [str(x) for x in st.inputs if not x.exists()]
@@ -292,6 +309,8 @@ def run_export(outdir, annotate: str | None = None, prefix: str | None = None, t
         p = dataclasses.replace(p, **{k: v for k, v in (("taxon", taxon), ("gencode", gencode), ("threads", threads)) if v is not None})
     run = Run(out, p, True, prefix or old.get("prefix") or out.name)
     run.status = {k: v for k, v in old.items() if k not in ("replicons", "annotation", "fallbacks", "outputs", "exit_code", "warnings")}
+    run.status["export_mtasm_version"] = __version__                       # P0-8: what code redid the (uncached) export
+    run.status["export_code_hash"] = provenance.code_hash_all(only="export/*")
     rj = out / "work" / "recruit" / "recruit.json"
     rec = json.loads(rj.read_text()) if rj.exists() else None
     try:
@@ -346,7 +365,7 @@ def preflight(inputs, p: Params, need_tools=(), reads_for_contigs=None) -> str |
 
 
 def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=False, keep: int = 1, prefix=None, assembler="sdbg", seed_mode="syncasm",
-              annotate="fast", profile=False) -> int:
+              annotate="fast", profile=False, resume_ignore_code=False) -> int:
     p = p if p is not None else Params()
     if assembler == "flye":
         from mtasm.asm import flye as fl
@@ -365,7 +384,7 @@ def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=F
         print(f"mtasm: error: {err}", file=sys.stderr, flush=True)
         return 2
     prefix = prefix or default_prefix(inputs[0])
-    run = Run(outdir, p, resume, prefix)
+    run = Run(outdir, p, resume, prefix, ignore_code=resume_ignore_code)
     run.inputs = inputs
     if profile:
         prof.enable()
@@ -630,7 +649,7 @@ def _combine_reads(paths: list, out) -> str:
 
 
 def run_contigs(inp, outdir, p: Params | None = None, reads=None, resume=False, keep_work=False, keep: int = 1, prefix=None, annotate="mitom",
-                profile=False) -> int:
+                profile=False, resume_ignore_code=False) -> int:
     """mtasm contigs -i <gfa|fasta> [--reads ...] -o OUT (function B, DESIGN_GFA §3.6). Without reads graph rings are not
     read-verified (evidence circ_evidence=graph_only) and repeats are never guessed (unresolved_part, repeat_conflict)."""
     p = p if p is not None else Params()
@@ -653,7 +672,7 @@ def run_contigs(inp, outdir, p: Params | None = None, reads=None, resume=False, 
     keep = 2 if keep_work else keep
     rd = reads[0] if reads and len(reads) == 1 else reads
     prefix = prefix or default_prefix(inp)
-    run = Run(outdir, p, resume, prefix)
+    run = Run(outdir, p, resume, prefix, ignore_code=resume_ignore_code)
     run.inputs = [inp] + (reads or [])
     if profile:
         prof.enable()

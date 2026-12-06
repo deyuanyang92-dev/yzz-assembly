@@ -12,7 +12,8 @@ VIRTUAL = {"lengths": ("replicons", "length"), "depths": ("replicons", "depth")}
 # a dotted field is valid when its first component is one of these
 TOP_KEYS = {"status", "kind", "prefix", "reasons", "stages", "param_hash", "stage_hashes", "params", "evidence", "tool_calls", "total_cpu",
             "total_wall", "tool_versions", "annotate", "export", "exit_code", "replicons", "n_circles", "n_partial",
-            "n_unresolved", "annotation", "fallbacks", "outputs", "graph", "work_cleaned", "warnings", "profile", "error"}
+            "n_unresolved", "annotation", "fallbacks", "outputs", "graph", "work_cleaned", "warnings", "profile", "error",
+            "mtasm_version", "code_hash", "code_hashes", "db", "resume_ignore_code", "export_mtasm_version", "export_code_hash"}
 _MISSING = object()
 
 

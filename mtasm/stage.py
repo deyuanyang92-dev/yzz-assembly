@@ -11,12 +11,15 @@ def _stat(p) -> list:
 
 
 class Stage:
-    def __init__(self, workdir, name: str, inputs=(), outputs=(), params_hash: str = ""):
+    def __init__(self, workdir, name: str, inputs=(), outputs=(), params_hash: str = "", code_hash: str = "",
+                 ignore_code: bool = False):
         self.dir = Path(workdir) / name
         self.name = name
         self.inputs = [Path(x) for x in inputs]
         self.outputs = [Path(x) for x in outputs]
         self.params_hash = params_hash
+        self.code_hash, self.ignore_code = code_hash, ignore_code
+        self.code_mismatch = None                    # code hash of the earlier run, set by done() when --resume-ignore-code reused it
         self.dir.mkdir(parents=True, exist_ok=True)
 
     @property
@@ -39,6 +42,11 @@ class Stage:
             return False
         if rec.get("params_hash") != self.params_hash:
             return False
+        self.code_mismatch = None
+        if self.code_hash and rec.get("code_hash") != self.code_hash:   # (no code_hash given = code not tracked) # P0-8: computed by other code (an old .done without the field counts as other)
+            if not self.ignore_code:
+                return False
+            self.code_mismatch = rec.get("code_hash") or "absent"
         pr = self._pruned()
         gone = lambda x: not x.exists() and str(x.resolve()) in pr      # missing because cleanup removed it: tolerated
         if not all(o.exists() or gone(o) for o in self.outputs):
@@ -52,7 +60,7 @@ class Stage:
         return all(c is None or c == o for c, o in zip(cur, old))
 
     def mark(self) -> None:
-        rec = {"stage": self.name, "params_hash": self.params_hash,
+        rec = {"stage": self.name, "params_hash": self.params_hash, "code_hash": self.code_hash,
                "inputs": [_stat(i) for i in self.inputs],
                "outputs": [str(o) for o in self.outputs]}
         tmp = self.done_file.with_suffix(".done.tmp")

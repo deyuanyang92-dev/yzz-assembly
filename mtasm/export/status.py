@@ -6,7 +6,7 @@ from pathlib import Path
 from ..config import ExportParams
 from ..stage import atomic_write
 
-REQUIRED_KEYS = ("status", "kind", "reasons", "stages", "param_hash", "tool_versions", "evidence")
+REQUIRED_KEYS = ("status", "kind", "reasons", "stages", "param_hash", "tool_versions", "evidence", "mtasm_version", "code_hash")
 
 
 def exit_code(status: str, xp: ExportParams | None = None) -> int:

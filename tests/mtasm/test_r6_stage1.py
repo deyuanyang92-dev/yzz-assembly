@@ -278,7 +278,7 @@ def test_run_reads_flye_prefix_inherits_sample(tmp_path, monkeypatch):
     class Stop(Exception):
         pass
 
-    def fake_run(outdir, p, resume, prefix):
+    def fake_run(outdir, p, resume, prefix, **kw):
         seen["prefix"] = prefix
         raise Stop
     monkeypatch.setattr(pipeline, "Run", fake_run)

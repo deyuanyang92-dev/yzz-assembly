@@ -23,6 +23,8 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--gencode", type=int, default=5)
         p.add_argument("--platform", choices=["HIFI", "ONT"], default="HIFI")
         p.add_argument("--resume", action="store_true")
+        p.add_argument("--resume-ignore-code", action="store_true",
+                       help="debug: with --resume, reuse stages computed by other mtasm code; params, DB fingerprint and inputs are still checked, reused stages are marked in status.json (implies --resume)")
         p.add_argument("--keep", type=int, choices=[0, 1, 2], default=1,
                        help="work/ cleanup after a clean run: 0 = prune bulk + rec.fq, --resume recomputes; 1 (default) = prune bulk, --resume still skips done stages; 2 = keep all")
         p.add_argument("--keep-work", action="store_true", help="alias of --keep 2")
@@ -230,6 +232,9 @@ def cmd_circ(args) -> int:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    if getattr(args, "resume_ignore_code", False) and not args.resume:
+        print("mtasm: --resume-ignore-code implies --resume", file=sys.stderr)
+        args.resume = True
     if args.cmd == "doctor":
         return cmd_doctor(args)
     if args.cmd == "genes":
@@ -256,7 +261,7 @@ def main(argv=None) -> int:
             p.max_input_bases = int(args.sample_gb * 1e9)
         return pipeline.run_reads(args.input, args.outdir, p, resume=args.resume, keep_work=args.keep_work, keep=args.keep,
                                   prefix=args.prefix, assembler=args.assembler, seed_mode=args.seed, annotate=args.annotate,
-                                  profile=args.profile)
+                                  profile=args.profile, resume_ignore_code=args.resume_ignore_code)
     if args.cmd == "export":
         from . import pipeline
         return pipeline.run_export(args.rundir, args.annotate, args.prefix, args.taxon, args.gencode, args.threads)
@@ -268,6 +273,6 @@ def main(argv=None) -> int:
         p.annotate_partial = args.annotate_partial
         return pipeline.run_contigs(args.input, args.outdir, p, reads=(args.reads or None), resume=args.resume,
                                     keep_work=args.keep_work, keep=args.keep, prefix=args.prefix, annotate=args.annotate,
-                                    profile=args.profile)
+                                    profile=args.profile, resume_ignore_code=args.resume_ignore_code)
     print(f"mtasm {args.cmd}: not implemented yet", file=sys.stderr)
     return 3

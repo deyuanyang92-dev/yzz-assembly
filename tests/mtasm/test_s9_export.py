@@ -148,6 +148,20 @@ def _copy_run(tmp_path):
 
 
 @real
+def test_export_old_status_gets_provenance(tmp_path):
+    """P0-8: a status.json from before provenance (no mtasm_version / code_hash) still exports; export versions are recorded."""
+    d = _copy_run(tmp_path)
+    sj = d / "status.json"
+    st = json.loads(sj.read_text())
+    for k in ("mtasm_version", "code_hash", "code_hashes", "db"):
+        st.pop(k, None)
+    sj.write_text(json.dumps(st))
+    assert main(["export", str(d), "--annotate", "fast"]) == 0
+    new = json.loads(sj.read_text())
+    assert new["export_mtasm_version"] and new["export_code_hash"]
+
+
+@real
 def test_export_cli_real_fast(tmp_path):
     d = _copy_run(tmp_path)
     for old in ("mtgenes", "mt_circles"):

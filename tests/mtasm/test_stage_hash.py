@@ -162,3 +162,8 @@ def test_stage_hash_misc():
     for kept in ("max_mt_len", "numt_gene_frac", "numt_flank", "diamond_F", "platform", "gene_coord_tol"):
         assert kept in d
     assert config.STAGE_HASH_VERSION >= 1
+
+
+def test_db_fields_mark_db_stages():
+    """P0-8: the DB fingerprint joins the params hash of every stage whose field set holds db_dir (pipeline.Run.stage)."""
+    assert {s for s in STAGE_ORDER if "db_dir" in STAGE_FIELDS[s]} == {"seed", "recruit", "flye", "core"}
