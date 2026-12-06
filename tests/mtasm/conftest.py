@@ -44,3 +44,12 @@ def fixtures_dir(tmp_path_factory):
     for n in simulate.ALL:
         simulate.write_fixture(d, n, 1)
     return d
+
+
+@pytest.fixture(autouse=True)
+def _no_preflight(request, monkeypatch):
+    """Bare-env tests mock the pipeline stages; the real preflight (DB / tools on PATH) is tested in test_preflight_fallback."""
+    if request.module.__name__.endswith("test_preflight_fallback"):
+        return
+    from mtasm import pipeline
+    monkeypatch.setattr(pipeline, "preflight", lambda *a, **k: None)

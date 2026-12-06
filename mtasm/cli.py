@@ -41,6 +41,7 @@ def build_parser() -> argparse.ArgumentParser:
     r = sub.add_parser("reads", help="function A: reads -> mt circles / mtgenes")
     r.add_argument("-i", "--input", nargs="+", required=True)
     r.add_argument("--seed", choices=["syncasm", "protein"], default="syncasm")
+    r.add_argument("--syncasm-fallback-gb", type=float, default=None, help="fallback syncasm (after a foreign_only / not_found subset verdict) sees at most this many Gb (default 1.5; 0 = no cap, whole sample)")
     r.add_argument("--syncasm-gb", type=float, default=None, help="syncasm seed sees a fixed-seed hash subset of at most this many Gb (default 1; 0 = whole sample). foreign_only / 0 seeds fall back to the whole sample")
     r.add_argument("--assembler", choices=["sdbg", "flye"], default="sdbg")
     r.add_argument("--sample-gb", type=float, default=None,
@@ -246,6 +247,8 @@ def main(argv=None) -> int:
         p.syncasm_threads = 0 if args.syncasm_threads == "auto" else int(args.syncasm_threads)
         p.sample_workers = args.sample_workers
         p.annotate_partial = args.annotate_partial
+        if args.syncasm_fallback_gb is not None:
+            p.syncasm_fallback_gb = args.syncasm_fallback_gb
         if args.syncasm_gb is not None:
             p.syncasm_max_bases = int(args.syncasm_gb * 1e9)
         p.sample_backend, p.sample_decomp = args.sample_backend, args.sample_decomp

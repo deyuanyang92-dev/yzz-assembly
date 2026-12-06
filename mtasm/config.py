@@ -39,6 +39,7 @@ class Params:
     sample_backend: str = "c"               # S11: "c" = decompressor | mtasm_sample (C), output identical to "python"; "python" = S10 path (sample_workers); c falls back to python when no compiler / not plain FASTQ
     sample_decomp: str = "auto"             # S11 c backend: auto (rapidgzip if installed and threads>=4, else isal, pigz, gzip) | rapidgzip | isal | pigz | gzip
     sample_rgz_threads: int = 16            # S11: rapidgzip -P cap (-P 16 --chunk-size 1024: RSS <= 1.3 GB on the S11 files; see SAMPLER_opus.md)
+    syncasm_fallback_gb: float = 1.5        # seed: foreign_only / not_found on the subset re-runs syncasm on a hash subset of at most this many Gb (superset of the first subset; caps peak RSS); 0 = no cap (full reads)
     sample_workers: int = -1                # S10: parallel fixed-seed sampler (pigz -dc + worker pool, output identical to serial); -1 auto (min(threads,24)), 0 = old serial python path
     seed_min_len: int = 1000                # strong seed unitig: length >= this and KC/l >= seed_min_kc_per_bp
     seed_min_kc_per_bp: float = 3.0
@@ -254,7 +255,7 @@ STAGE_OWN_FIELDS: dict = {
     "sample": frozenset({"max_input_bases", "seed", "size_probe_bytes"}),
     # threads / syncasm_threads / syncasm_auto_bytes / diamond_threads: syncasm's multi-thread output is not verified to be
     # identical to 1 thread, so the thread choice is hashed from seed on (conservative).
-    "seed": frozenset({"syncasm_k", "syncasm_c", "syncasm_threads", "syncasm_auto_bytes", "syncasm_max_bases", "threads",
+    "seed": frozenset({"syncasm_k", "syncasm_c", "syncasm_threads", "syncasm_auto_bytes", "syncasm_max_bases", "syncasm_fallback_gb", "threads",
                        "seed_min_len", "seed_min_kc_per_bp", "weak_min_len", "weak_min_kc_per_bp",
                        "protein_seed_bases", "protein_seed_max_reads"}) | _GENE_FIELDS,
     "recruit": frozenset({

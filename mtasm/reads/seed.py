@@ -125,7 +125,13 @@ def seed_syncasm(reads, p: Params, wd) -> SeedResult:
         res.subset_frac = info["frac"]
         if res.status == "ok":
             return res
-        full = _seed_syncasm_on(reads, p, wd)
+        src, wd2 = reads, wd
+        if p.syncasm_fallback_gb > 0 and p.syncasm_fallback_gb * 1e9 > p.syncasm_max_bases:    # cap the fallback RSS: same salt => superset of the first subset
+            with prof.seg("seed.subset2"):
+                info2 = smp.sample([reads], wd / "synsub2", p, max_bases=int(p.syncasm_fallback_gb * 1e9), salt="synsub")
+            if info2.get("sampled"):
+                src, wd2 = info2["path"], wd / "synsub2"
+        full = _seed_syncasm_on(src, p, wd2)
         full.subset_frac, full.subset_fallback = info["frac"], res.status
         return full
     return _seed_syncasm_on(reads, p, wd)

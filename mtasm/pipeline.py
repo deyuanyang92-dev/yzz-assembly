@@ -327,6 +327,24 @@ def default_prefix(path) -> str:
     return stem or "mt"
 
 
+def preflight(inputs, p: Params, need_tools=(), reads_for_contigs=None) -> str | None:
+    """Fail-fast check before any temp dir / stage (< 0.05 s). Returns an error message or None.
+    Inputs readable, $MTASM_DB/ann.dmnd present, needed tools findable. A missing rRNA HMM dir only warns."""
+    from mtasm.core import genes
+    for x in inputs:
+        if not os.path.isfile(x) or not os.access(x, os.R_OK):
+            return f"input not found or not readable: {x}"
+    db = genes.db_dir(p) / "ann.dmnd"
+    if not db.is_file():
+        return f"diamond DB not found: {db} (set MTASM_DB to the directory holding ann.dmnd)"
+    for t in need_tools:
+        if tools.find(t) is None:
+            return f"required tool not found: {t} (put it on PATH or set MTASM_{t.upper()})"
+    if not genes.rrna_dir(p).is_dir():
+        print(f"mtasm: warning: no rRNA HMM dir {genes.rrna_dir(p)} (set MTASM_RRNA_HMM); PCGs only", file=sys.stderr, flush=True)
+    return None
+
+
 def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=False, keep: int = 1, prefix=None, assembler="sdbg", seed_mode="syncasm",
               annotate="fast", profile=False) -> int:
     p = p if p is not None else Params()
@@ -341,6 +359,11 @@ def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=F
         if not os.path.exists(x):
             print(f"mtasm: input not found: {x}", flush=True)
             return 2
+    need = ["minimap2", "diamond"] + (["flye"] if assembler == "flye" else []) + (["syncasm"] if seed_mode == "syncasm" else [])
+    err = preflight(inputs, p, need)
+    if err:
+        print(f"mtasm: error: {err}", file=sys.stderr, flush=True)
+        return 2
     prefix = prefix or default_prefix(inputs[0])
     run = Run(outdir, p, resume, prefix)
     run.inputs = inputs
@@ -618,6 +641,10 @@ def run_contigs(inp, outdir, p: Params | None = None, reads=None, resume=False, 
         if not os.path.exists(x):
             print(f"mtasm: input not found: {x}", flush=True)
             return 2
+    err = preflight([inp] + (reads or []), p, ["diamond"] + (["minimap2"] if reads else []))
+    if err:
+        print(f"mtasm: error: {err}", file=sys.stderr, flush=True)
+        return 2
     try:
         g, contigs = load_input(inp, Path(outdir) / "work" / "input")
     except InputError as e:
