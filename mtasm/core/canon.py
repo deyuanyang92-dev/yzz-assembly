@@ -40,20 +40,29 @@ def _locate_default(p: Params, workdir):
 
 
 def _cox1_start(seq: str, locate) -> tuple | None:      # (start, strand, clean)
-    """(start0 in seq (mod L), strand) of the best COX1 hit on the doubled circle, or None. Best = highest score, then lowest start,
-    among hits that start in the first copy; hits are merged across frameshifts by genes.locate_pcg."""
+    """(start0 in seq (mod L), strand) of the best COX1 hit on the doubled circle, or None. Best = highest score, then the
+    lexicographically smallest rotated sequence (rotation / reverse-complement invariant); hits are merged across frameshifts by
+    genes.locate_pcg."""
     L = len(seq)
     hits = [h for h in locate(seq + seq) if h.gene == "COX1"]
     if not hits:
         return None
     # a hit whose start lies in the second copy duplicates one of the first copy; a '-' strand hit is described by its END
     # (the gene start on the reverse strand is the right-hand end of the hit)
-    def key(h):
-        pos = h.start if h.strand > 0 else h.end
-        return (-round(h.score, 3), pos % L)
-    best = min((h for h in hits if (h.start if h.strand > 0 else h.end - 1) < L), key=key, default=None)
-    if best is None:
-        best = min(hits, key=key)
+    # Phase 1 #4 (REVIEW_arch_codex MED 4): equal scores are broken by the oriented circular sequence each hit would produce, not
+    # by the input coordinate (pos % L depends on where the input was cut, so two copies of COX1 gave rotation-dependent output)
+    def pos(h):
+        return (h.start if h.strand > 0 else h.end) % L
+
+    def pick(pool):
+        top = max(round(h.score, 3) for h in pool)
+        tied = [h for h in pool if round(h.score, 3) == top]
+        if len(tied) == 1:
+            return tied[0]
+        return min(tied, key=lambda h: (_apply(seq, pos(h), h.strand), h.strand < 0, pos(h)))
+    # all hits compete: the two copies of a hit on the doubled circle give the same rotation, and a first-copy filter dropped a '-'
+    # hit that straddles the input's cut point (it has no twin), so which copies competed depended on the cut
+    best = pick(hits)
     # clean = one unsplit hit, the only COX1 hit starting in the first copy, not touching the doubled sequence's edges (S9 CPU: then
     # pass 2 on the rotated sequence cannot differ and is skipped)
     first = [h for h in hits if (h.start if h.strand > 0 else h.end - 1) < L]

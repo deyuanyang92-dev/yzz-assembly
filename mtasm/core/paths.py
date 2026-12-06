@@ -445,17 +445,19 @@ def _shared_ring(gl: list, mt: list, p: Params, workdir=None):
 
 
 def _redundant(lin: list, rings: list, p: Params, workdir=None) -> set:
-    """Ids of linear candidates contained in an mt ring: aligned (asm5, doubled ring) fraction >= redundant_cov at >= redundant_identity."""
+    """Ids of linear candidates contained in an mt ring: aligned (asm5, doubled ring) fraction >= redundant_cov at >= redundant_identity.
+    Phase 1 #2 (REVIEW_arch_codex HIGH 2): the fraction is counted per (ring, strand), never summed across rings: a linear piece
+    whose halves match two different rings is contained in neither and is kept."""
     if not lin or not rings:
         return set()
     pf = circ.map_reads({r.id: r.best.seq * 2 for r in rings}, [c.seq for c in lin], p, preset="asm5", workdir=workdir)
     cov: dict = {}
-    for lst in pf.values():
+    for rid, lst in pf.items():
         for a in lst:
             if a.identity >= p.redundant_identity:
-                cov.setdefault(int(a.qname[1:]), []).append((a.qstart, a.qend))
+                cov.setdefault((int(a.qname[1:]), rid, a.strand), []).append((a.qstart, a.qend))
     out = set()
-    for i, iv in cov.items():
+    for (i, _, _), iv in cov.items():
         iv.sort()
         tot, end = 0, -1
         for s0, e0 in iv:

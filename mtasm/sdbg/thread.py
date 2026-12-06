@@ -266,7 +266,7 @@ def thread_component(c, p: Params | None = None) -> ThreadResult:
         loc = {rid: i for i, rid in enumerate(g.read_ids)}
         ids = sorted(c.reads)
         for ell in [e for e in p.sdbg_ell if e > c.ell]:
-            g2 = build_sdbg([g.seqs[loc[i]] for i in ids], p, ell, None, [g.sk[loc[i]] for i in ids], ids)
+            g2 = build_sdbg([g.seqs[loc[i]] for i in ids], p, ell, None, [g.sk[loc[i]] for i in ids], ids, g.counter)
             cs = [x for x in g2.components() if len(x.reads) >= max(g2.min_count, 3)]
             if not cs:
                 continue

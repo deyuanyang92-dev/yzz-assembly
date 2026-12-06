@@ -108,6 +108,8 @@ class Replicon:
     end_pileup: tuple | None = None
     depth: float = 0.0
     rel_copy: float = 0.0
+    s6_reason: str | None = None  # Phase 1 #3: S6 evidence (reason, role) snapshot taken by the first decide(); later decide()
+    s6_role: str | None = None    # calls start from it, so a decision never feeds on an earlier decision's output
 
 
 @dataclass

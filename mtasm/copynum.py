@@ -164,19 +164,36 @@ def propagate_copy(depth: dict, length: dict, succ: dict, core=None, tol: float 
     def excl_out(i):
         return sorted({y >> 1 for y in out_of(2 * i) if in_of(y) == {2 * i}})
 
+    conflicts: set = set()
+
     def merge() -> bool:
+        # Phase 1 #1 (REVIEW_arch_codex HIGH 1): both ends are evaluated with no preference for either; reversing a node's
+        # representation swaps its ends, so a rule that prefers one end (the old in-edges-first tie) breaks strand symmetry.
+        # Two ends that both pass tol but imply different copy numbers are a conflict: the node is left to the fallback
+        # (redistribute and reseed skip it too; its edges still count in redistribute's flow check).
         best = None
         for i in nodes:
             if i in assigned or D[i] <= 0:
                 continue
+            opts = []
             for src in (excl_in(i), excl_out(i)):
                 if not src or i in src or not all(s in assigned for s in src):
                     continue
                 vals = [x for s in src for x in assigned[s]]
                 new, e = _scale(D[i], vals)
-                key = (e, -L[i], i)
-                if best is None or key < best[0]:
-                    best = (key, i, src, new)
+                opts.append((e, len(new), sorted(new), src, new))
+            if not opts:
+                continue
+            ok = [o for o in opts if o[0] < tol]
+            if len(ok) == 2 and ok[0][1] != ok[1][1]:
+                if i not in conflicts:
+                    conflicts.add(i)
+                    res.log.append(("conflict", i, [ok[0][3], ok[1][3]], min(ok[0][0], ok[1][0])))
+                continue
+            e, _, _, src, new = min(opts, key=lambda o: o[:3])        # orientation-free: error, copies, depth values
+            key = (e, -L[i], i)
+            if best is None or key < best[0]:
+                best = (key, i, src, new)
         if best is None or not best[0][0] < tol:
             return False
         (e, _, _), i, src, new = best
@@ -187,10 +204,9 @@ def propagate_copy(depth: dict, length: dict, succ: dict, core=None, tol: float 
 
     def redistribute() -> bool:
         for i in sorted((j for j in assigned if len(assigned[j]) >= 2), key=tie):
-            conns = excl_in(i)
-            if not conns or all(c in assigned for c in conns):
-                conns = excl_out(i)
-            if not conns or all(c in assigned for c in conns) or i in conns:
+            # Phase 1 #1: the end to redistribute over is chosen in a canonical order (sorted neighbour ids), not in-edges first
+            conns = next((s for s in sorted([excl_in(i), excl_out(i)]) if s and not all(c in assigned for c in s)), [])
+            if not conns or i in conns:
                 continue
             cd = assigned[i]
             if len(conns) ** len(cd) > COPY_MAX_ARRANGE:
@@ -210,7 +226,7 @@ def propagate_copy(depth: dict, length: dict, succ: dict, core=None, tol: float 
                 continue
             done = False
             for c, bn in zip(conns, best[1]):
-                if c in assigned:
+                if c in assigned or c in conflicts:     # a conflict node keeps its edge in the flow check, gets no copy here
                     continue
                 new, e = _scale(D[c], bn)
                 if e < tol:
@@ -224,7 +240,7 @@ def propagate_copy(depth: dict, length: dict, succ: dict, core=None, tol: float 
 
     def reseed() -> bool:
         for i in sorted((j for j in nodes if j not in assigned), key=tie):
-            if L[i] >= min_seed_len and D[i] > 0 and ends_eq1(i):
+            if i not in conflicts and L[i] >= min_seed_len and D[i] > 0 and ends_eq1(i):
                 set_single(i, "reseed")
                 return True
         return False

@@ -14,7 +14,6 @@ from mtasm.model import AsmGraph, Edge, Node
 from mtasm.sdbg.syncmer import sketch_many
 
 _M = np.uint64(0x9E3779B97F4A7C15 | 1)
-_counter = [0]
 
 
 @dataclass
@@ -51,14 +50,17 @@ class Component:
 
 
 class SDBG:
-    def __init__(self, seqs, sk, p: Params, ell: int, read_ids, depth=None):
+    def __init__(self, seqs, sk, p: Params, ell: int, read_ids, depth=None, counter=None):
+        """counter: a one-item list shared by every SDBG of one assemble() run (and its thread rebuilds) that numbers the tags
+        l<ell>_<n>; None starts a fresh one. Phase 1 #5: no process-wide counter, so tags do not depend on earlier runs."""
         self.p, self.ell, self.k = p, ell, p.sync_k
         self.depth_hint = depth     # caller's (read-depth) hint; NOT used for thresholds (units differ, review M2)
         self.removed_branches: list = []   # weak bubble arms deleted by simplify (for the heterogeneity report)
         self.depth_top_n = 0
         self.seqs, self.sk, self.read_ids = seqs, sk, list(read_ids)
-        _counter[0] += 1
-        self.tag = f"l{ell}_{_counter[0]}"
+        self.counter = counter if counter is not None else [0]
+        self.counter[0] += 1
+        self.tag = f"l{ell}_{self.counter[0]}"
         self.seq_cache: dict = {}
         self.uts: list = []
         self.succ: dict = {}
@@ -357,11 +359,11 @@ class SDBG:
         return comps
 
 
-def build_sdbg(reads, p: Params, ell: int | None = None, depth=None, sketches=None, read_ids=None) -> SDBG:
+def build_sdbg(reads, p: Params, ell: int | None = None, depth=None, sketches=None, read_ids=None, counter=None) -> SDBG:
     seqs = [r if isinstance(r, str) else r.seq for r in reads]
     sk = sketches if sketches is not None else sketch_many(seqs, p.sync_k, p.sync_s, p.sync_delta)
     rids = read_ids if read_ids is not None else range(len(seqs))
-    return SDBG(seqs, sk, p, ell or p.sdbg_ell[0], rids, depth)
+    return SDBG(seqs, sk, p, ell or p.sdbg_ell[0], rids, depth, counter)
 
 
 def _synset(comp: Component) -> set:
@@ -374,7 +376,7 @@ def _refine(comp: Component, seqs, sk, p: Params, depth, level: int, acc: list |
     if comp.resolved or level >= len(p.sdbg_ell) or not comp.reads:
         return [comp]
     ids = sorted(comp.reads)
-    g2 = build_sdbg([seqs[i] for i in ids], p, p.sdbg_ell[level], depth, [sk[i] for i in ids], ids)
+    g2 = build_sdbg([seqs[i] for i in ids], p, p.sdbg_ell[level], depth, [sk[i] for i in ids], ids, comp.sdbg.counter)
     if acc is not None:
         acc.append(g2)
     comps2 = g2.components()
@@ -406,7 +408,7 @@ def assemble(reads, p: Params | None = None, depth=None) -> list:
     p = p or Params()
     seqs = [r if isinstance(r, str) else r.seq for r in reads]
     sk = sketch_many(seqs, p.sync_k, p.sync_s, p.sync_delta)
-    g = SDBG(seqs, sk, p, p.sdbg_ell[0], range(len(seqs)), None if depth is None else depth)
+    g = SDBG(seqs, sk, p, p.sdbg_ell[0], range(len(seqs)), None if depth is None else depth, [0])   # run-local tag counter
     base = g.components()
     node_comp = {}
     for i, c in enumerate(base):
@@ -429,7 +431,7 @@ def assemble(reads, p: Params | None = None, depth=None) -> list:
         if p.sdbg_harvest and c.reads:
             ids = sorted(c.reads)
             for ell in p.sdbg_ell[1:]:
-                g2 = build_sdbg([seqs[i] for i in ids], p, ell, depth, [sk[i] for i in ids], ids)
+                g2 = build_sdbg([seqs[i] for i in ids], p, ell, depth, [sk[i] for i in ids], ids, g.counter)
                 acc.append(g2)
                 for s_ in g2.components():
                     if not s_.cyclic or len(s_.reads) < max(g2.min_count, p.sdbg_harvest_min_reads):

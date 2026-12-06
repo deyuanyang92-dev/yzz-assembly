@@ -127,6 +127,9 @@ def decide(rs: RepliconSet, p: Params | None = None, has_reads: bool = True, ter
         verdict_of(r, p, has_reads)
         (d.mt_circles if r.verdict == "circle" else d.mt_partial).append(r)
     for r in rs.linears:                               # linear / broken fragments are always partial
+        if r.s6_reason is None:                        # Phase 1 #3: decide from the S6 evidence, not from a previous decision
+            r.s6_reason, r.s6_role = r.reason, r.role
+        r.reason, r.role = r.s6_reason, r.s6_role
         if numt_partial(r, d.mt_circles, p):          # R6: unless a NUMT candidate next to complete circle(s)
             r.role, r.verdict, r.reason = "numt", "excluded", "numt_candidate"
             d.excluded.append(r)
