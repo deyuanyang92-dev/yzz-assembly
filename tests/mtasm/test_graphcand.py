@@ -93,3 +93,46 @@ def test_prefilter_small_graph_keeps_all():
     g = _g([_node("a", 600, 40), _node("b", 300, 41)], [])
     kept, info = screen.prefilter(g, Params())
     assert kept == {"a"} and info["mode"] == "all"
+
+
+# ------------------------------------------------------------------ R7: 50/50 bubble collapse is deterministic
+def _bubble_5050(order_seed):
+    """Ring A -> {B1 | B2} -> C -> A, equal-depth (50/50) equal-length arms; nodes and edges shuffled by order_seed."""
+    nodes = [_node("A", 12000, 10, depth=66.0, genes=True), _node("B1", 2400, 11, depth=33.0),
+             _node("B2", 2400, 12, depth=33.0), _node("C", 1800, 13, depth=66.0)]
+    edges = [("A", 1, "B1", 1, 0), ("A", 1, "B2", 1, 0), ("B1", 1, "C", 1, 0), ("B2", 1, "C", 1, 0), ("C", 1, "A", 1, 0)]
+    r = random.Random(order_seed)
+    r.shuffle(nodes)
+    r.shuffle(edges)
+    return _g(nodes, edges)
+
+
+def _rot_norm(seq, anchor):
+    i = seq.find(anchor)
+    return seq[i:] + seq[:i]
+
+
+def test_5050_bubble_collapse_deterministic_under_input_order():
+    import json
+    from mtasm.io.fastx import revcomp
+    outs = []
+    for order_seed in (1, 2, 3, 4):
+        g = _bubble_5050(order_seed)
+        cands, unres = candidates_from_graph(g, Params())
+        assert len(cands) == 1 and cands[0].kind == "resolved"
+        notes = unres[0]["bubbles_collapsed"]
+        anchor = g.nodes["A"].seq[:200]
+        outs.append((json.dumps(notes, sort_keys=True).encode(), _rot_norm(cands[0].seq, anchor).encode()))
+    assert len(set(outs)) == 1                                 # byte-identical whatever the GFA node / edge order
+    b1, b2 = (_bubble_5050(0).nodes[k].seq for k in ("B1", "B2"))
+    want = "B1" if min(b1, revcomp(b1)) < min(b2, revcomp(b2)) else "B2"
+    assert json.loads(outs[0][0])[0]["dropped"] == ["B2" if want == "B1" else "B1"]
+
+
+def test_5050_bubble_same_arm_from_either_strand():
+    """The same bubble written on the reverse strand (all edges flipped) keeps the same arm."""
+    g = _bubble_5050(0)
+    flipped = _g(list(g.nodes.values()), [(e.v, 1 - e.vs, e.u, 1 - e.us, e.overlap) for e in g.edges])
+    d1 = candidates_from_graph(g, Params())[1][0]["bubbles_collapsed"][0]["dropped"]
+    d2 = candidates_from_graph(flipped, Params())[1][0]["bubbles_collapsed"][0]["dropped"]
+    assert d1 == d2

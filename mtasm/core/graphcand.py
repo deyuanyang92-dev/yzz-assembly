@@ -350,7 +350,9 @@ def collapse_bubbles(G, I, sc, depth, p: Params) -> tuple:
       - flow says the arms are alternatives, not copies: the depths of the arm nodes next to s, and of those next to t,
         each sum to the flank depth (depth(s), depth(t)) within BUBBLE_FLOW_TOL; two real copies would sum to ~2x flank,
       - depths are known (> 0); without depth nothing is collapsed.
-    Kept arm: highest bottleneck depth (min depth on the arm), then highest length-weighted depth. Returns (I2, sc2, notes)
+    Kept arm: highest bottleneck depth (min depth on the arm), then highest length-weighted depth, then longest arm, then
+    the smallest strand-canonical arm sequence (R7: deterministic on 50/50 ties, same choice from either strand, independent
+    of GFA input order; sources are visited in segment-name order). Returns (I2, sc2, notes)
     with the other interior nodes removed; notes list each collapsed bubble."""
     notes = []
     I = set(I)
@@ -360,7 +362,7 @@ def collapse_bubbles(G, I, sc, depth, p: Params) -> tuple:
             for b in S:
                 pr[b].add(a)
         done = False
-        for s in sorted(sc):
+        for s in sorted(sc, key=lambda o: (G.ids[o >> 1], o & 1)):    # R7: by segment name, not input (index) order
             sb = _superbubble(sc, pr, s)
             if sb is None:
                 continue
@@ -387,7 +389,15 @@ def collapse_bubbles(G, I, sc, depth, p: Params) -> tuple:
             def score(x):
                 L = sum(G.node(o >> 1).length for o in x)
                 return (min(depth[o >> 1] for o in x), sum(depth[o >> 1] * G.node(o >> 1).length for o in x) / max(L, 1))
-            best = max(paths, key=score)
+
+            def rank(x):
+                # R7: deterministic, strand-symmetric tie-break (-depth, -length, seq): bottleneck depth, length-weighted
+                # depth (rounded: the float sum order differs between the two strands), arm length, then the arm's
+                # strand-canonical spelling and segment names; never the node index / input order of the GFA.
+                b, w = score(x)
+                a = G.spell(x, closed=False)
+                return (-b, -round(w, 6), -len(a), min(a, revcomp(a)), sorted(G.ids[o >> 1] for o in x))
+            best = min(paths, key=rank)
             drop = {o >> 1 for o in interior} - {o >> 1 for o in best}
             if not drop:
                 continue
