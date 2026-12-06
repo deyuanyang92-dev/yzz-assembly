@@ -1,11 +1,12 @@
 """mtgenes/ output in MitoFinder's layout (DESIGN 5 "mtgenes", 8).
 
   {prefix}_final_genes_NT.fasta / _AA.fasta   >{prefix}@COX1          (MitoFinder names, no extras in the header)
-  genes/COX1.fasta ...                        >{prefix}@COX1 contig=.. start=.. end=.. strand=.. partial=no|5prime|3prime|both
+  genes/COX1.fasta ...                        >{prefix}@COX1 contig=.. start=.. end=.. strand=.. parts=.. partial=no|5prime|3prime|both flags=..
+                                              (start > end: the gene crosses the origin of the circular record; parts = GenBank location)
   {prefix}_mtDNA_contig[_N].fasta/.gb/.gff    annotated partial contigs (_N only when more than one)
   linear/{prefix}_mt_linear[_N].*             complete linear molecules (reason=linear_molecule)
   {prefix}.infos                              per contig: Initial contig name / Length / GC / Circularization (+ reason)
-  gene_sources.tsv                            every gene copy seen, which one was written and why
+  gene_sources.tsv                            every gene copy seen, which one was written and why (last columns: parts, flags)
 
 Unit = dict(name, seq, annot (AnnotResult), depth, reason, circular, kind: circle|contig|linear, orig_id, gc_text).
 """
@@ -91,10 +92,10 @@ def write_mtgenes(outdir, prefix: str, units: list[dict], p: Params, xp: ExportP
     per_gene: dict = {}
     for c in written:
         nt.append((f"{prefix}@{c['label']}", c["nt"]))
-        if c["aa"]:
+        if c["aa"] and "internal_stop" not in c.get("flags", []):          # fast mode: genes with internal stops stay out of the AA file
             aa.append((f"{prefix}@{c['label']}", c["aa"]))
         h = (f"{prefix}@{c['label']} contig={c['contig']} start={c['start']} end={c['end']} strand={c['strand']} "
-             f"partial={c['partial']} source={c['unit']}")
+             f"parts={c.get('parts', '')} partial={c['partial']} flags={','.join(c.get('flags', [])) or '-'} source={c['unit']}")
         per_gene.setdefault(c["gene"], []).append((h, c["nt"]))
     write_fasta(mg / f"{prefix}_final_genes_NT.fasta", nt, width=0)
     write_fasta(mg / f"{prefix}_final_genes_AA.fasta", aa, width=0)
@@ -103,10 +104,10 @@ def write_mtgenes(outdir, prefix: str, units: list[dict], p: Params, xp: ExportP
         write_fasta(mg / "genes" / f"{g}.fasta", recs, width=xp.gene_file_width)
         files.append(str(mg / "genes" / f"{g}.fasta"))
     with open(mg / "gene_sources.tsv", "w") as f:
-        f.write("gene\tunit\tcontig\tstart\tend\tstrand\tpartial\tqcov\tdecision\n")
+        f.write("gene\tunit\tcontig\tstart\tend\tstrand\tpartial\tqcov\tdecision\tparts\tflags\n")
         for c in allc:
             f.write("\t".join(str(x) for x in (c["gene"], c["unit"], c["contig"], c["start"], c["end"], c["strand"],
-                                              c["partial"], c["qcov"], c["decision"])) + "\n")
+                                              c["partial"], c["qcov"], c["decision"], c.get("parts", ""), ",".join(c.get("flags", [])) or "-")) + "\n")
     # ---- .infos (all exported units; MitoFinder fields, circularization carries the reason)
     with open(mg / f"{prefix}.infos", "w") as f:
         for k, u in enumerate(units, 1):

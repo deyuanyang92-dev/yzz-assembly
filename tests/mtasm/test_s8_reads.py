@@ -111,7 +111,7 @@ def _fixture_reads(fixtures_dir, n):
 
 def test_pipeline_fixture_a_complete(fixtures_dir, tmp_path):
     out = tmp_path / "o"
-    assert run_reads([_fixture_reads(fixtures_dir, "a")], out, Params(threads=2), prefix="a") == 0
+    assert run_reads([_fixture_reads(fixtures_dir, "a")], out, Params(threads=2), prefix="a", annotate="fast") == 0
     st = json.loads((out / "status.json").read_text())
     assert st["status"] == "complete" and st["kind"] == "circles" and st["evidence"]["taxon_unchecked"] is True
     assert {"sample", "seed", "recruit", "core"} <= set(st["stages"]) and st["param_hash"]
@@ -128,7 +128,7 @@ def test_pipeline_fixture_a_complete(fixtures_dir, tmp_path):
 
 def test_pipeline_fixture_f_three_rings(fixtures_dir, tmp_path):
     out = tmp_path / "o"
-    assert run_reads([_fixture_reads(fixtures_dir, "f")], out, Params(threads=2), prefix="f") == 0
+    assert run_reads([_fixture_reads(fixtures_dir, "f")], out, Params(threads=2), prefix="f", annotate="fast") == 0
     st = json.loads((out / "status.json").read_text())
     assert st["status"] == "complete"
     assert len([l for l in (out / "f_mt_circles.fasta").read_text().split("\n") if l.startswith(">")]) == 3
@@ -138,37 +138,37 @@ def test_keep_work_off_cleans_and_export_still_works(fixtures_dir, tmp_path):
     from mtasm.pipeline import run_export
     out = tmp_path / "o"
     inp = _fixture_reads(fixtures_dir, "a")
-    assert run_reads([inp], out, Params(threads=2), prefix="a") == 0
+    assert run_reads([inp], out, Params(threads=2), prefix="a", annotate="fast") == 0
     st = json.loads((out / "status.json").read_text())
     assert st["work_cleaned"]["files"] >= 1 and (out / "work" / "CLEANUP.log").exists()
     assert (out / "work" / "recruit" / "rec.fq").exists() and (out / "work" / "core" / "result.json").exists()
     assert run_export(out, annotate="fast", prefix="a2") == 0
-    assert run_reads([inp], out, Params(threads=2), resume=True, prefix="a") == 0      # default --keep 1: nothing recomputed
+    assert run_reads([inp], out, Params(threads=2), resume=True, prefix="a", annotate="fast") == 0      # default --keep 1: nothing recomputed
     assert all(v.get("skipped") for v in json.loads((out / "status.json").read_text())["stages"].values())
     out0 = tmp_path / "o0"                                                              # --keep 0: invalidated stages are recomputed
-    assert run_reads([inp], out0, Params(threads=2), prefix="a", keep=0) == 0
-    assert run_reads([inp], out0, Params(threads=2), resume=True, prefix="a") == 0
+    assert run_reads([inp], out0, Params(threads=2), prefix="a", keep=0, annotate="fast") == 0
+    assert run_reads([inp], out0, Params(threads=2), resume=True, prefix="a", annotate="fast") == 0
     s0 = json.loads((out0 / "status.json").read_text())["stages"]
     assert not s0["recruit"].get("skipped") and not s0["seed"].get("skipped")
     out2 = tmp_path / "o2"                                                              # --keep-work == --keep 2
-    assert run_reads([inp], out2, Params(threads=2), prefix="a", keep_work=True) == 0
+    assert run_reads([inp], out2, Params(threads=2), prefix="a", keep_work=True, annotate="fast") == 0
     assert "work_cleaned" not in json.loads((out2 / "status.json").read_text()) and (out2 / "work/recruit/rec.fq").exists()
 
 
 def test_pipeline_resume_skips_done_stages(fixtures_dir, tmp_path):
     out = tmp_path / "o"
     inp = _fixture_reads(fixtures_dir, "a")
-    assert run_reads([inp], out, Params(threads=2), prefix="a") == 0                     # default --keep 1: bulk pruned, resume still skips
+    assert run_reads([inp], out, Params(threads=2), prefix="a", annotate="fast") == 0                     # default --keep 1: bulk pruned, resume still skips
     assert json.loads((out / "status.json").read_text())["work_cleaned"]["files"] >= 1
     first = (out / "a_mt_circles.fasta").read_text()
-    assert run_reads([inp], out, Params(threads=2), resume=True, prefix="a") == 0
+    assert run_reads([inp], out, Params(threads=2), resume=True, prefix="a", annotate="fast") == 0
     st = json.loads((out / "status.json").read_text())
     assert all(v.get("skipped") for v in st["stages"].values()), st["stages"]
     assert (out / "a_mt_circles.fasta").read_text() == first
-    assert run_reads([inp], out, Params(threads=2, polish_rounds=1), resume=True, prefix="a") == 0      # Step 6: core-only param
+    assert run_reads([inp], out, Params(threads=2, polish_rounds=1), resume=True, prefix="a", annotate="fast") == 0      # Step 6: core-only param
     st = json.loads((out / "status.json").read_text())
     assert {k for k, v in st["stages"].items() if not v.get("skipped")} == {"core"}, st["stages"]
-    assert run_reads([inp], out, Params(threads=2, polish_rounds=1, seed=2), resume=True, prefix="a") == 0   # sample param: nothing reused
+    assert run_reads([inp], out, Params(threads=2, polish_rounds=1, seed=2), resume=True, prefix="a", annotate="fast") == 0   # sample param: nothing reused
     st = json.loads((out / "status.json").read_text())
     assert not any(v.get("skipped") for v in st["stages"].values())
 
@@ -181,7 +181,7 @@ def test_pipeline_no_mt_is_clean_not_found(tmp_path):
             s = "".join(rng.choice("ACGT") for _ in range(5000))
             f.write(f"@b{i}\n{s}\n+\n{'I' * 5000}\n")
     out = tmp_path / "o"
-    assert run_reads([str(fq)], out, Params(threads=2)) == 0
+    assert run_reads([str(fq)], out, Params(threads=2), annotate="fast") == 0
     st = json.loads((out / "status.json").read_text())
     assert st["status"] == "not_found" and st["kind"] == "none"
 
@@ -195,7 +195,7 @@ def test_cli_reads_wired(fixtures_dir, tmp_path):
 
 def test_pipeline_max_cpu_sec_resource_limit(fixtures_dir, tmp_path):
     out = tmp_path / "o"
-    assert run_reads([_fixture_reads(fixtures_dir, "a")], out, Params(threads=2, max_cpu_sec=0.001)) == 0
+    assert run_reads([_fixture_reads(fixtures_dir, "a")], out, Params(threads=2, max_cpu_sec=0.001), annotate="fast") == 0
     assert json.loads((out / "status.json").read_text())["status"] == "resource_limit"
 
 

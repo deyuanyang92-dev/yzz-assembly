@@ -8,6 +8,7 @@ from mtasm.pipeline import Run, _core, run_export, run_reads
 
 
 def _run(fx, name, out, **kw):
+    kw.setdefault("annotate", "fast")
     rc = run_reads([str(fx / name / "reads.fq")], out, Params(threads=2), prefix=name, **kw)
     return rc, json.loads((out / "status.json").read_text())
 

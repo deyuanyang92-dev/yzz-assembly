@@ -75,7 +75,7 @@ def test_clade_map():
     xp = ExportParams()
     assert an.clade_for("Annelida", xp) == "Annelida-segmented-worms"
     assert an.clade_for("cellular organisms; Mollusca", xp) == "Mollusca"
-    assert an.clade_for(None, xp) == "Animal" and an.clade_for("Kinorhyncha", xp) == "Animal"
+    assert an.clade_for(None, xp) is None and an.clade_for("Kinorhyncha", xp) is None          # P0-7: not given -> mitom auto
 
 
 def _unit(name, kind, genes, depth=10.0, reason="", seq="ACGT" * 50):

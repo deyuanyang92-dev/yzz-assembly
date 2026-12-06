@@ -20,7 +20,8 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("-o", "--outdir", required=True)
         p.add_argument("-t", "--threads", type=int, default=4)
         p.add_argument("--taxon", default=None)
-        p.add_argument("--gencode", type=int, default=5)
+        p.add_argument("--gencode", type=int, default=None,
+                       help="genetic code. Not given: diamond / fast annotation use 5, Mitom decides itself (--clade auto); given: also passed to Mitom --genetic_code")
         p.add_argument("--platform", choices=["HIFI", "ONT"], default="HIFI")
         p.add_argument("--resume", action="store_true")
         p.add_argument("--resume-ignore-code", action="store_true",
@@ -28,7 +29,8 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--keep", type=int, choices=[0, 1, 2], default=1,
                        help="work/ cleanup after a clean run: 0 = prune bulk + rec.fq, --resume recomputes; 1 (default) = prune bulk, --resume still skips done stages; 2 = keep all")
         p.add_argument("--keep-work", action="store_true", help="alias of --keep 2")
-        p.add_argument("--annotate", choices=["mitom", "fast"], default="mitom")
+        p.add_argument("--annotate", choices=["auto", "mitom", "fast"], default="auto",
+                       help="auto (default): Mitom when installed, else fast (uncurated PCG + rRNA only, INFO + status warning); mitom: required, exit 2 when missing; fast: never call Mitom")
         p.add_argument("--prefix", default=None)
         p.add_argument("--max-cpu-sec", type=float, default=None)
         p.add_argument("--syncasm-threads", default="auto", help="auto (1 thread on small inputs, -t on big ones) or N; 1 = pre-S10 behaviour")
@@ -57,7 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     e = sub.add_parser("export", help="re-export outputs from a finished run (e.g. with another annotation engine)")
     e.add_argument("rundir")
-    e.add_argument("--annotate", choices=["mitom", "fast"], default=None)
+    e.add_argument("--annotate", choices=["auto", "mitom", "fast"], default=None)
     e.add_argument("--prefix", default=None)
     e.add_argument("--taxon", default=None)
     e.add_argument("--gencode", type=int, default=None)
@@ -248,7 +250,9 @@ def main(argv=None) -> int:
         from . import pipeline
         from .config import preset
         p = preset(args.platform)
-        p.threads, p.taxon, p.gencode, p.max_cpu_sec = args.threads, args.taxon, args.gencode, args.max_cpu_sec
+        p.threads, p.taxon, p.max_cpu_sec = args.threads, args.taxon, args.max_cpu_sec
+        if args.gencode is not None:
+            p.gencode = p.gencode_user = args.gencode
         p.syncasm_threads = 0 if args.syncasm_threads == "auto" else int(args.syncasm_threads)
         p.sample_workers = args.sample_workers
         p.annotate_partial = args.annotate_partial
@@ -269,7 +273,9 @@ def main(argv=None) -> int:
         from . import pipeline
         from .config import preset
         p = preset(args.platform)
-        p.threads, p.taxon, p.gencode, p.max_cpu_sec = args.threads, args.taxon, args.gencode, args.max_cpu_sec
+        p.threads, p.taxon, p.max_cpu_sec = args.threads, args.taxon, args.max_cpu_sec
+        if args.gencode is not None:
+            p.gencode = p.gencode_user = args.gencode
         p.annotate_partial = args.annotate_partial
         return pipeline.run_contigs(args.input, args.outdir, p, reads=(args.reads or None), resume=args.resume,
                                     keep_work=args.keep_work, keep=args.keep, prefix=args.prefix, annotate=args.annotate,

@@ -296,6 +296,10 @@ def run_export(outdir, annotate: str | None = None, prefix: str | None = None, t
                gencode: int | None = None, threads: int | None = None, p: Params | None = None) -> int:
     """mtasm export OUT: redo the export stage of a finished run (e.g. with another annotation engine).
     p: base Params (None -> Params() built from the run's saved taxon / gencode / threads)."""
+    err = mitom_required(annotate or "auto")
+    if err:
+        print(f"mtasm export: error: {err}", file=sys.stderr, flush=True)
+        return 2
     out = Path(outdir)
     sj, cj = out / "status.json", out / "work" / "core" / "result.json"
     if not sj.exists() or not cj.exists():
@@ -304,9 +308,11 @@ def run_export(outdir, annotate: str | None = None, prefix: str | None = None, t
     old = json.loads(sj.read_text())
     op = old.get("params", {})
     if p is None:
-        p = Params(taxon=taxon or op.get("taxon"), gencode=gencode or op.get("gencode", 5), threads=threads or op.get("threads", 4))
+        p = Params(taxon=taxon or op.get("taxon"), gencode=gencode or op.get("gencode", 5), threads=threads or op.get("threads", 4),
+                   gencode_user=gencode or op.get("gencode_user"))
     else:
-        p = dataclasses.replace(p, **{k: v for k, v in (("taxon", taxon), ("gencode", gencode), ("threads", threads)) if v is not None})
+        p = dataclasses.replace(p, **{k: v for k, v in (("taxon", taxon), ("gencode", gencode), ("gencode_user", gencode),
+                                                          ("threads", threads)) if v is not None})
     run = Run(out, p, True, prefix or old.get("prefix") or out.name)
     run.status = {k: v for k, v in old.items() if k not in ("replicons", "annotation", "fallbacks", "outputs", "exit_code", "warnings")}
     run.status["export_mtasm_version"] = __version__                       # P0-8: what code redid the (uncached) export
@@ -315,8 +321,8 @@ def run_export(outdir, annotate: str | None = None, prefix: str | None = None, t
     rec = json.loads(rj.read_text()) if rj.exists() else None
     try:
         res = json.loads(cj.read_text())
-        _export(run, res, rec, annotate or old.get("annotate", "mitom"))
-        run.status["annotate"] = annotate or old.get("annotate", "mitom")
+        _export(run, res, rec, annotate or old.get("annotate", "auto"))
+        run.status["annotate"] = annotate or old.get("annotate", "auto")
         run.flush()
         return run.status["exit_code"]
     except Exception as e:
@@ -364,8 +370,15 @@ def preflight(inputs, p: Params, need_tools=(), reads_for_contigs=None) -> str |
     return None
 
 
+def mitom_required(annotate: str) -> str | None:
+    """Explicit --annotate mitom with no Mitom installed is an error before any work (auto falls back to fast, fast never needs it)."""
+    if annotate == "mitom" and tools.find("mitom") is None:
+        return "--annotate mitom: mitom not found (put it on PATH or set MTASM_MITOM, or use --annotate auto / fast)"
+    return None
+
+
 def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=False, keep: int = 1, prefix=None, assembler="sdbg", seed_mode="syncasm",
-              annotate="fast", profile=False, resume_ignore_code=False) -> int:
+              annotate="auto", profile=False, resume_ignore_code=False) -> int:
     p = p if p is not None else Params()
     if assembler == "flye":
         from mtasm.asm import flye as fl
@@ -379,7 +392,7 @@ def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=F
             print(f"mtasm: input not found: {x}", flush=True)
             return 2
     need = ["minimap2", "diamond"] + (["flye"] if assembler == "flye" else []) + (["syncasm"] if seed_mode == "syncasm" else [])
-    err = preflight(inputs, p, need)
+    err = preflight(inputs, p, need) or mitom_required(annotate)
     if err:
         print(f"mtasm: error: {err}", file=sys.stderr, flush=True)
         return 2
@@ -648,7 +661,7 @@ def _combine_reads(paths: list, out) -> str:
     return str(out)
 
 
-def run_contigs(inp, outdir, p: Params | None = None, reads=None, resume=False, keep_work=False, keep: int = 1, prefix=None, annotate="mitom",
+def run_contigs(inp, outdir, p: Params | None = None, reads=None, resume=False, keep_work=False, keep: int = 1, prefix=None, annotate="auto",
                 profile=False, resume_ignore_code=False) -> int:
     """mtasm contigs -i <gfa|fasta> [--reads ...] -o OUT (function B, DESIGN_GFA §3.6). Without reads graph rings are not
     read-verified (evidence circ_evidence=graph_only) and repeats are never guessed (unresolved_part, repeat_conflict)."""
@@ -660,7 +673,7 @@ def run_contigs(inp, outdir, p: Params | None = None, reads=None, resume=False, 
         if not os.path.exists(x):
             print(f"mtasm: input not found: {x}", flush=True)
             return 2
-    err = preflight([inp] + (reads or []), p, ["diamond"] + (["minimap2"] if reads else []))
+    err = preflight([inp] + (reads or []), p, ["diamond"] + (["minimap2"] if reads else [])) or mitom_required(annotate)
     if err:
         print(f"mtasm: error: {err}", file=sys.stderr, flush=True)
         return 2

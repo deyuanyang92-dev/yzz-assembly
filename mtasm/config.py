@@ -14,6 +14,7 @@ class Params:
     threads: int = 4
     taxon: str | None = None        # optional (D4)
     gencode: int = 5                # invertebrate mt table used for diamond / translation
+    gencode_user: int | None = None # export only: --gencode as the user gave it (None = not given: Mitom decides with its own auto)
 
     # --- sampling / recruit (5.2) ---
     max_input_bases: int = 1_000_000_000
@@ -306,6 +307,7 @@ NO_RESULT_FIELDS: dict = {
     "subproc_version_timeout": "tool --version probes for status.json only",
     "max_cpu_sec": "budget; when exceeded the core hash gets the '|resource_limit' terminal suffix (pipeline.run_reads)",
     "annotate_partial": "export only; export is not cached and reruns every time",
+    "gencode_user": "export only: passed to Mitom --genetic_code when the user gave --gencode (stage code reads Params.gencode)",
     "gene_coord_tol": "unit-test tolerance (tests/mtasm/test_genes_taxon.py); not read by mtasm",
 }
 
