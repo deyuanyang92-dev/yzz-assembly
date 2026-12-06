@@ -583,6 +583,24 @@ def _core_graph(run: Run, g, contigs: dict | None, reads, outjson: Path, utg_src
     atomic_write(outjson, json.dumps(res, default=str))
 
 
+def _combine_reads(paths: list, out) -> str:
+    """R7 H5: stream several FASTA/FASTQ read files into one FASTA (minimap2 / racon accept it). Names get a file index
+    prefix so duplicates across files stay distinct. Always rewritten (the read set may differ from a previous run)."""
+    from mtasm.io.fastx import read_fastx, write_fasta
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(".fa.tmp")
+
+    def recs():
+        for k, f in enumerate(paths):
+            for r in read_fastx(f):
+                yield (f"f{k}_{r.name}", r.seq)
+    with open(tmp, "w") as fh:
+        write_fasta(fh, recs())
+    os.replace(tmp, out)
+    return str(out)
+
+
 def run_contigs(inp, outdir, p: Params | None = None, reads=None, resume=False, keep_work=False, keep: int = 1, prefix=None, annotate="mitom",
                 profile=False) -> int:
     """mtasm contigs -i <gfa|fasta> [--reads ...] -o OUT (function B, DESIGN_GFA §3.6). Without reads graph rings are not
@@ -617,6 +635,8 @@ def run_contigs(inp, outdir, p: Params | None = None, reads=None, resume=False, 
         run.status["tool_versions"] = _tool_versions()
         cj = run.work / "core" / "result.json"
         st = run.stage("core", run.inputs, [cj], extra="contigs")
+        if isinstance(rd, list):                     # R7 H5: several read files -> one combined FASTA (core takes one path)
+            rd = _combine_reads(rd, run.work / "input" / "reads.fa")
         run.timed("core", lambda: _core_graph(run, g, contigs, rd, cj), st)
         res = json.loads(cj.read_text())
         if not profile:

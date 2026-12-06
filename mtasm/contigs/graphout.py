@@ -28,6 +28,8 @@ def export_input_graph(g, comps: list, reps: list, out_dir, rep_names: list | No
             eset.add((n.id, 1, n.id, 1))
             eset.add((n.id, 0, n.id, 0))
     rows, ppaths, in_graph, visits, onpath = [], [], {}, {}, {}
+    from mtasm.core.graphcand import _G
+    G = _G(g)
     for i, r in enumerate(reps, 1):
         b = r.best
         segs = [(k, s) for k, s in b.segs if k in g.nodes]
@@ -36,7 +38,11 @@ def export_input_graph(g, comps: list, reps: list, out_dir, rep_names: list | No
         nm = rep_names[i - 1] if rep_names and i <= len(rep_names) and rep_names[i - 1] else f"mt{i}"
         ing = path_in_graph(segs, eset, r.verdict == "circle")
         in_graph[r.id] = ing
-        rows.append((nm, b.id, b.kind, r.verdict, b.length, ",".join(f"{k}{s}" for k, s in segs), ing, r.reason))
+        # R7 M8: graph_length = the length spelled by walking segs (what the P line reconstructs), not the candidate length
+        # after circularisation trimming; the difference stays visible as graph_length vs final_length
+        glen = len(G.spell([2 * G.idx[k] + (0 if s == "+" else 1) for k, s in segs], closed=r.verdict == "circle")) \
+            if segs else b.length
+        rows.append((nm, b.id, b.kind, r.verdict, glen, ",".join(f"{k}{s}" for k, s in segs), ing, r.reason))
         for k, _ in segs:
             visits[k] = visits.get(k, 0) + 1
             onpath.setdefault(k, []).append(nm)

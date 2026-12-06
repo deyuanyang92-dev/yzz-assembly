@@ -22,6 +22,15 @@ def _node(nid, seq, depth=30.0, genes=False, src="dp", circ_flag=False):
     return Node(id=nid, seq=seq, length=len(seq), depth=depth, depth_src=src, circ_flag=circ_flag, genes=hits)
 
 
+def _mut(seq, seed, every=150):
+    """R7 H1: an allelic copy of seq (one SNP per ~every bp): bubble arms must be homologous to be collapsed."""
+    r = random.Random(seed)
+    s = list(seq)
+    for i in range(r.randrange(every), len(s), every):
+        s[i] = r.choice([b for b in "ACGT" if b != s[i]])
+    return "".join(s)
+
+
 def _g(nodes, edges):
     return AsmGraph(nodes={n.id: n for n in nodes}, edges=[Edge(*e) for e in edges])
 
@@ -94,7 +103,7 @@ def test_single_node_ring_correct_loop_unchanged():
 # ------------------------------------------------------------------ task 3: bubbles
 def _bubble_ring(d1=47.0, d2=16.0, l2=2410, dA=66.0, dC=63.0, src="dp"):
     nodes = [_node("A", _rs(12000, 10), dA, genes=True, src=src), _node("B1", _rs(2400, 11), d1, src=src),
-             _node("B2", _rs(l2, 12), d2, src=src), _node("C", _rs(1800, 13), dC, src=src)]
+             _node("B2", (_mut(_rs(2400, 11), 12) + _rs(max(0, l2 - 2400), 14))[:l2], d2, src=src), _node("C", _rs(1800, 13), dC, src=src)]
     edges = [("A", 1, "B1", 1, 0), ("A", 1, "B2", 1, 0), ("B1", 1, "C", 1, 0), ("B2", 1, "C", 1, 0), ("C", 1, "A", 1, 0)]
     return _g(nodes, edges)
 
@@ -109,8 +118,8 @@ def test_allelic_bubble_collapsed_to_ring():
 
 def test_p3_like_crossed_bubble():
     """ERR14835533 p3 shape: A -> {B1, B2} -> {C1, C2} -> A with B1 -> C1, B1 -> C2, B2 -> C1 only."""
-    nodes = [_node("A", _rs(12081, 20), 66.0, genes=True), _node("B1", _rs(2411, 21), 47.0), _node("B2", _rs(2411, 22), 16.0),
-             _node("C1", _rs(1812, 23), 61.0), _node("C2", _rs(1817, 24), 1.0)]
+    nodes = [_node("A", _rs(12081, 20), 66.0, genes=True), _node("B1", _rs(2411, 21), 47.0), _node("B2", _mut(_rs(2411, 21), 22), 16.0),
+             _node("C1", _rs(1812, 23), 61.0), _node("C2", _mut(_rs(1812, 23), 24) + "ACGTA", 1.0)]
     edges = [("A", 1, "B1", 1, 0), ("A", 1, "B2", 1, 0), ("B1", 1, "C1", 1, 0), ("B1", 1, "C2", 1, 0), ("B2", 1, "C1", 1, 0),
              ("C1", 1, "A", 1, 0), ("C2", 1, "A", 1, 0)]
     g = _g(nodes, edges)

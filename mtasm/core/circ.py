@@ -33,13 +33,21 @@ def is_low_complexity(s: str, p: Params) -> bool:
 
 def overlap_identity(a: str, b: str, p: Params) -> float:
     """Identity of two equal-length overlaps; windows of ident_window bp, each may shift by +-ident_slack (cumulative)
-    so that a few indels do not zero the identity."""
+    so that a few indels do not zero the identity. R7 H4: a shift of k bp between windows costs k edits
+    (ident_indel_penalty), so drifting offsets over a long (1.5-5 kb) overlap no longer score as identical."""
+    return _overlap_aln(a, b, p)[0]
+
+
+def _overlap_aln(a: str, b: str, p: Params) -> tuple:
+    """(identity, d0): d0 = offset of the first window (a[0] ~ b[d0]); see overlap_identity."""
     n = min(len(a), len(b))
     if n == 0:
-        return 0.0
+        return 0.0, 0
     A = np.frombuffer(a[:n].encode(), np.uint8)
     B = np.frombuffer(b.encode(), np.uint8)
     w, s, d, mism = p.ident_window, p.ident_slack, 0, 0
+    pen = getattr(p, "ident_indel_penalty", True)
+    d0 = None
     for i in range(0, n, w):
         seg = A[i:i + w]
         m = len(seg)
@@ -55,9 +63,11 @@ def overlap_identity(a: str, b: str, p: Params) -> float:
                 break
         if best is None:
             best = (m, d)
-        mism += best[0]
+        mism += best[0] + (abs(best[1] - d) if pen and d0 is not None else 0)
+        if d0 is None:
+            d0 = best[1]
         d = best[1]
-    return 1.0 - mism / n
+    return max(0.0, 1.0 - mism / n), (d0 or 0)
 
 
 @dataclass
@@ -108,7 +118,14 @@ def self_overlaps(seq: str, p: Params) -> list:
         ov = L - sh
         if ov < p.hint_min_overlap:
             continue
-        ident = overlap_identity(seq[sh:], seq[:ov], p)
+        ident, d0 = _overlap_aln(seq[sh:], seq[:ov], p)
+        if d0 and 0 < sh - d0 < L and getattr(p, "ident_indel_penalty", True):
+            # R7 H4: the most-voted diagonal can sit past an indel inside the anchor span; the cut is where the second copy
+            # of seq[0] starts (first window's offset), not the voted diagonal
+            sh2 = sh - d0
+            i2 = overlap_identity(seq[sh2:], seq[:L - sh2], p)
+            if i2 >= ident:
+                sh, ov, ident = sh2, L - sh2, i2
         out.append(SelfOv(sh, ov, ident, L / sh, is_low_complexity(seq[:min(ov, 2000)], p)))
     return out
 

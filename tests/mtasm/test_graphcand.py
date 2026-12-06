@@ -17,6 +17,15 @@ def _node(nid, n, seed, depth=30.0, genes=False, circ=False):
     return Node(id=nid, seq=_rs(n, seed), length=n, depth=depth, depth_src="dp", circ_flag=circ, genes=hits)
 
 
+def _mut(seq, seed, every=150):
+    """R7 H1: an allelic copy of seq (one SNP per ~every bp): bubble arms must be homologous to be collapsed."""
+    r = random.Random(seed)
+    s = list(seq)
+    for i in range(r.randrange(every), len(s), every):
+        s[i] = r.choice([b for b in "ACGT" if b != s[i]])
+    return "".join(s)
+
+
 def _g(nodes, edges):
     return AsmGraph(nodes={n.id: n for n in nodes}, edges=[Edge(*e) for e in edges])
 
@@ -100,6 +109,7 @@ def _bubble_5050(order_seed):
     """Ring A -> {B1 | B2} -> C -> A, equal-depth (50/50) equal-length arms; nodes and edges shuffled by order_seed."""
     nodes = [_node("A", 12000, 10, depth=66.0, genes=True), _node("B1", 2400, 11, depth=33.0),
              _node("B2", 2400, 12, depth=33.0), _node("C", 1800, 13, depth=66.0)]
+    nodes[2].seq = _mut(nodes[1].seq, 12)                      # R7 H1: allelic (homologous) arms
     edges = [("A", 1, "B1", 1, 0), ("A", 1, "B2", 1, 0), ("B1", 1, "C", 1, 0), ("B2", 1, "C", 1, 0), ("C", 1, "A", 1, 0)]
     r = random.Random(order_seed)
     r.shuffle(nodes)

@@ -90,7 +90,9 @@ def numt_partial(r, circles: list, p: Params) -> bool:
         unknown depth (0, no reads / no GFA depth) never vetoes nor supports),
       - and its genes are sparse (gene-covered fraction < numt_gene_frac) or it has a long gene-free flank (>= numt_flank on
         either side; DESIGN v1 §5.4 numt_flag asks both flanks + length > max_mt_len for contigs without a circle).
-    Real multi-ring mt are circles (never linears) and are not affected."""
+    Real multi-ring mt are circles (never linears) and are not affected.
+    R7 H2 (numt_rule="strict", default): sparse genes AND a long flank (or > max_mt_len), depth known on both sides, and never
+    over a linear_molecule diagnosis; the R6 OR-rule with unknown depth is numt_rule="r6"."""
     c = r.best
     if not circles or c is None or not c.genes or not c.length:
         return False
@@ -98,11 +100,22 @@ def numt_partial(r, circles: list, p: Params) -> bool:
     if {h.gene.upper() for h in c.genes} - on_circ:
         return False
     dmax = max((x.depth for x in circles), default=0.0)
-    if r.depth > 0 and dmax > 0 and r.depth >= NUMT_DEPTH_FRAC * dmax:
-        return False
     lo = min(min(h.start, h.end) for h in c.genes)
     hi = max(max(h.start, h.end) for h in c.genes)
-    return _covered(c.genes) / c.length < p.numt_gene_frac or max(lo, c.length - hi) >= p.numt_flank
+    sparse = _covered(c.genes) / c.length < p.numt_gene_frac
+    flank = max(lo, c.length - hi) >= p.numt_flank
+    if getattr(p, "numt_rule", "strict") == "r6":
+        if r.depth > 0 and dmax > 0 and r.depth >= NUMT_DEPTH_FRAC * dmax:
+            return False
+        return sparse or flank
+    # R7 H2 strict: an ambiguous low-copy mt piece (linear chromosome, unclosed minicircle) stays partial. Exclusion needs
+    # known depth on both sides, a read-supported linear end diagnosis absent, sparse genes AND nuclear context (a gene-free
+    # flank >= numt_flank, or longer than any mt molecule).
+    if not (r.depth > 0 and dmax > 0 and r.depth < NUMT_DEPTH_FRAC * dmax):
+        return False
+    if getattr(r, "reason", "") == "linear_molecule":
+        return False
+    return sparse and (flank or c.length > p.max_mt_len)
 
 
 def decide(rs: RepliconSet, p: Params | None = None, has_reads: bool = True, terminal: str | None = None) -> Decision:

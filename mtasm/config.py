@@ -60,6 +60,9 @@ class Params:
     bubble_collapse_homologous: bool = True   # S9 review A: equal-length homologous / SNV-type arms collapse at any depth ratio (False = old ratio gate)
     bubble_len_tol_abs: int = 50    # bubble arms must differ by <= max(this bp, bubble_len_tol_rel * longer arm)
     bubble_len_tol_rel: float = 0.10
+    bubble_arm_min_shared: float = 0.5  # R7 H1: graph bubble arms are alleles only if their 15-mer containment >= this (real
+                                        # heteroplasmic arms: 0.97-0.99; unrelated chromosomes ~0) and no dropped arm carries a
+                                        # gene the kept arm lacks; 0 = R6 behaviour (length + depth flow only)
     sdbg_depth_top_bp: int = 8000   # D = median count of the top-N nodes, N = round(this * syncmer density per bp), in tuple-count units
     sdbg_depth_top_min: int = 30    # lower bound of N
     bubble_min_shared: float = 0.3      # S4b F2: keep an equal-length bubble if the arms' interior syncmer Jaccard is below this (different molecules); 0 = off
@@ -84,6 +87,9 @@ class Params:
     min_mt_len: int = 5_000
     numt_gene_frac: float = 0.3
     numt_flank: int = 10_000
+    numt_rule: str = "strict"           # R7 H2: strict = NUMT exclusion needs known depth (both > 0, < 0.5 x circle), a gene-free
+                                        # flank >= numt_flank AND gene fraction < numt_gene_frac, never over linear_molecule;
+                                        # "r6" = R6 rule (sparse genes OR long flank, unknown depth allowed)
     min_thread: int = 2
     conflict_frac: float = 0.3      # S5: a second partner with w >= this * best (and >= min_thread) makes the pairing ambiguous
     thread_min_rel_depth: float = 0.25   # S5: unitigs below this fraction of the base depth are ignored as leftovers (noise)
@@ -120,6 +126,9 @@ class Params:
     self_shift_merge: int = 8           # shifts within this many bp vote together
     ident_window: int = 100             # identity of an overlap: windows of this size, each may shift by +-ident_slack
     ident_slack: int = 3
+    ident_indel_penalty: bool = True    # R7 H4: each bp of window shift counts as one edit (False = R6: shifts were free)
+    graph_ring_trim: str = "loop_overlap"   # R7 H3: re-circularise a single-segment graph ring only when its self-loop has a
+                                            # non-zero overlap (assembler claimed one) or there is no loop; "always" = R6
     lowc_min_distinct4: float = 0.4     # distinct 4-mers / min(256, n-3) below this = low complexity
     hint_min_overlap: int = 20          # weak self-overlap that still counts as a circularisation hint
     hint_min_identity: float = 0.90

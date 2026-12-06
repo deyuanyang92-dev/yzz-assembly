@@ -333,13 +333,45 @@ def _bubble_paths(sc, s, t, interior):
     while st:
         v, path = st.pop()
         for u in sorted(sc.get(v, ())):
-            if u == end and (path or v != s):
+            if u == end:                    # R7 M7: a direct s -> t edge is the empty (deletion) arm; collapse rejects it
                 out.append(path)
                 if len(out) > BUBBLE_MAX_PATHS:
                     return None
             elif u in interior and u not in path:
                 st.append((u, path + [u]))
     return out
+
+
+BUBBLE_HOMOLOGY_K = 15
+BUBBLE_HOMOLOGY_MIN_ARM = 200       # shorter arms (SNP / small-indel nodes) carry too few k-mers; length + flow decide alone
+
+
+def _kmers(s: str, k: int = BUBBLE_HOMOLOGY_K) -> set:
+    return {s[i:i + k] for i in range(len(s) - k + 1)}
+
+
+def _arms_allelic(G, best, paths, drop, p: Params) -> bool:
+    """R7 H1: arms of a bubble are alleles (heteroplasmy / error arms) only when every other arm shares >= bubble_arm_min_shared
+    of its 15-mers with the kept arm (same strand; real heteroplasmic arms 0.97-0.99, two unrelated chromosomes joined by a
+    shared segment ~0) and no dropped node carries a gene the kept arm lacks. bubble_arm_min_shared = 0: R6 (no check)."""
+    thr = getattr(p, "bubble_arm_min_shared", 0.5)
+    if thr <= 0:
+        return True
+    keep_genes = {h.gene.upper() for o in best for h in (G.node(o >> 1).genes or ())}
+    if {h.gene.upper() for i in drop for h in (G.node(i).genes or ())} - keep_genes:
+        return False
+    a = G.spell(best, closed=False)
+    ka = _kmers(a)
+    for x in paths:
+        if x is best:
+            continue
+        b = G.spell(x, closed=False)
+        if min(len(a), len(b)) < BUBBLE_HOMOLOGY_MIN_ARM:
+            continue
+        kb = _kmers(b)
+        if not ka or not kb or len(ka & kb) / min(len(ka), len(kb)) < thr:
+            return False
+    return True
 
 
 def collapse_bubbles(G, I, sc, depth, p: Params) -> tuple:
@@ -401,6 +433,8 @@ def collapse_bubbles(G, I, sc, depth, p: Params) -> tuple:
             drop = {o >> 1 for o in interior} - {o >> 1 for o in best}
             if not drop:
                 continue
+            if not _arms_allelic(G, best, paths, drop, p):     # R7 H1: arms must be homologous and carry the same genes
+                continue
             notes.append({"source": G.segs([s])[0], "sink": G.segs([end])[0], "kept": G.segs(best),
                           "dropped": sorted(G.ids[i] for i in drop), "arm_lengths": sorted(lens),
                           "flank_depth": [ds, dt], "kept_depth": round(score(best)[0], 1)})
@@ -443,8 +477,15 @@ def candidates_from_graph(g, p: Params, reads=None, workdir=None) -> tuple:
             i = next(iter(I))
             n = G.node(i)
             if 2 * i in sc.get(2 * i, ()) or n.circ_flag:
-                seq = G.spell([2 * i], closed=2 * i in sc.get(2 * i, ()))
-                seq, _, _ = circ.circularize(seq, p)    # R6: a multimer (tandem) or a residual end overlap left by a wrong L overlap
+                loop = 2 * i in sc.get(2 * i, ())
+                seq = G.spell([2 * i], closed=loop)
+                if loop and G.ov.get((2 * i, 2 * i), 0) <= 0 and getattr(p, "graph_ring_trim", "loop_overlap") != "always":
+                    # R7 H3: the assembler closed the ring with a 0-overlap loop: its spelling is the molecule; only a tandem
+                    # multimer is reduced. Terminal similarity alone (U + X + U, two genuine repeat copies) is not trimmed.
+                    td = circ.tandem_cut(seq, p)
+                    seq = td.seq if td is not None else seq
+                else:
+                    seq, _, _ = circ.circularize(seq, p)    # R6: a multimer (tandem) or a residual end overlap left by a wrong L overlap
                 cands.append(PathCand(id=f"c{len(cands)}", seq=seq, length=len(seq), steps=[(i, 0)], circular_graph=True,
                                       kind="ring", depth=n.depth, source="graph", segs=[(n.id, "+")]))
                 continue
