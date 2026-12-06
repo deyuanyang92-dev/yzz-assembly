@@ -6,7 +6,7 @@ import hashlib
 import os
 from pathlib import Path
 from mtasm.config import Params
-from mtasm.io.fastx import read_fastx
+from mtasm.io.fastx import open_binary, read_fastx
 from mtasm.stage import atomic_write
 
 
@@ -111,14 +111,7 @@ def _filter_shm(args) -> tuple:
     return _filter_block((bytes(sm.buf[:nbytes]), seed, frac))
 
 
-def _open_gz(path: str):
-    if path.endswith(".gz"):
-        try:
-            from isal import igzip      # ISA-L inflate ~3.7x faster than zlib on a single-stream gz (S10 measured 650 vs 175 MB/s); pigz -d is no faster
-            return igzip.open(path, "rb")
-        except ImportError:
-            return gzip.open(path, "rb")
-    return open(path, "rb")
+_open_gz = open_binary      # Phase 2: moved to io/fastx.open_binary (shared with reads/fastsample without a sample <-> fastsample cycle)
 
 
 def _sample_parallel(paths, tmp, frac: float, p: Params, workers: int, key: str | None = None):

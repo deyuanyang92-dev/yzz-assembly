@@ -90,8 +90,12 @@ def load_input(path, workdir=None) -> tuple:
         info = path.parent / "assembly_info.txt"
         if info.exists():
             circ = flye_circular_edges(info)
+        side = None            # sidecar FASTA is looked up next to the ORIGINAL file, not the decompressed copy in workdir
+        if str(path).endswith(".gz"):
+            from mtasm.io.gfa import sidecar_candidates
+            side = next((c for c in sidecar_candidates(path.with_name(path.name[:-3])) if c.is_file()), None)
         try:
-            g = parse_gfa(src, circular={k: v for k, v in circ.items() if k != "__paths__"})
+            g = parse_gfa(src, fasta=side, circular={k: v for k, v in circ.items() if k != "__paths__"})
         except ValueError as e:
             if "no sequence" in str(e):
                 raise InputError(f"GFA without sequences ({e}); give a GFA with S-line sequences") from e

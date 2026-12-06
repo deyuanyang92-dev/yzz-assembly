@@ -1,4 +1,4 @@
-"""Function B / flye GFA output (DESIGN_GFA_AND_GRAPH.md §3.5): mito.gfa = the mt components (contigs.screen.mt_subgraph) of
+"""Function B / flye GFA output (DESIGN_GFA_AND_GRAPH.md §3.5): mito.gfa = the mt components (core.screen.mt_subgraph) of
 the INPUT graph with the original segment names, P lines for the graph-closed replicon paths, Bandage CL / LB tags, and
 mito.paths.tsv (same columns as the sdbg export). utg.gfa = a copy of the input graph (flye only; skipped above max_bases)."""
 from __future__ import annotations

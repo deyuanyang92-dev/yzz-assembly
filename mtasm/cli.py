@@ -1,4 +1,4 @@
-"""mtasm command line (S0: argument parsing + doctor only)."""
+"""mtasm command line: reads / contigs / export / table / doctor, plus the thin tool wrappers genes and circ (Phase 2)."""
 from __future__ import annotations
 import argparse
 import json
@@ -66,6 +66,34 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--header", action="store_true", help="print a header line")
     t.add_argument("--strict", action="store_true", help="exit 2 when a run directory has no readable status.json")
 
+    g = sub.add_parser("genes", help="locate mt PCGs (diamond) and rRNAs (nhmmer) on any FASTA; TSV out",
+                       description="Thin wrapper of mtasm.genes.locate_genes. Output TSV columns: seq gene start end strand score qcov "
+                                   "source nfrag. start/end are 1-based, inclusive (internal GeneHit coordinates are 0-based half-open: "
+                                   "start = GeneHit.start + 1, end = GeneHit.end). strand + / -. score: diamond bitscore (PCG) or summed "
+                                   "nhmmer score (rRNA); qcov: subject coverage (PCG) or HMM column cover (rRNA). Needs the diamond DB "
+                                   "ann.dmnd in $MTASM_DB (or Params.db_dir) and rRNA HMMs in $MTASM_RRNA_HMM (missing HMMs: PCGs only, warning).")
+    g.add_argument("-i", "--input", required=True, help="FASTA (or FASTQ, .gz ok)")
+    g.add_argument("-o", "--out", default=None, help="TSV path (default: stdout)")
+    g.add_argument("--taxon", default=None, help="phylum for the rRNA HMM set (default Params.rrna_default_phylum)")
+    g.add_argument("--gencode", type=int, default=5)
+    g.add_argument("-t", "--threads", type=int, default=4)
+    g.add_argument("--workdir", default=None, help="keep diamond / nhmmer files here (default: a temporary directory, removed)")
+    g.add_argument("--platform", choices=["HIFI", "ONT"], default="HIFI")
+
+    ci = sub.add_parser("circ", help="per-sequence circularity (terminal overlap / tandem), trimmed FASTA + report",
+                        description="Thin wrapper of mtasm.core.circ: circularize() (tandem multimer -> one monomer, terminal direct "
+                                    "overlap -> sequence without it) and circ_evidence() (with --reads: minimap2 junction-spanning reads, "
+                                    "as in the assembly pipeline). status: circular (evidence 'yes'), unresolved (an overlap / hint whose "
+                                    "reads do not confirm it, evidence 'unverified' / 'hint'), linear (evidence 'no'). Only circular "
+                                    "sequences are written trimmed; the others are written unchanged.")
+    ci.add_argument("-i", "--input", required=True, help="FASTA (or FASTQ, .gz ok)")
+    ci.add_argument("-o", "--out", default=None, help="output FASTA (circular ones trimmed)")
+    ci.add_argument("--reads", nargs="*", default=None, help="reads FASTA/FASTQ for junction evidence (minimap2)")
+    ci.add_argument("--report", default=None, help="report TSV (default: stdout)")
+    ci.add_argument("-t", "--threads", type=int, default=4)
+    ci.add_argument("--platform", choices=["HIFI", "ONT"], default="HIFI")
+    ci.add_argument("--workdir", default=None, help="directory for minimap2 temporaries (default: system temp)")
+
     d = sub.add_parser("doctor", help="list external programs and versions")
     d.add_argument("--json", action="store_true")
     return ap
@@ -83,10 +111,130 @@ def cmd_doctor(args) -> int:
     return 1 if missing else 0
 
 
+def _err(msg: str) -> int:
+    print(f"mtasm: error: {msg}", file=sys.stderr)
+    return 2
+
+
+def _out(path):
+    return open(path, "w") if path else sys.stdout
+
+
+GENES_COLS = ("seq", "gene", "start", "end", "strand", "score", "qcov", "source", "nfrag")
+
+
+def cmd_genes(args) -> int:
+    """mtasm genes: locate_genes on any FASTA -> TSV (1-based inclusive). rc 2 on missing input / DB / tool."""
+    import shutil
+    import tempfile
+    from pathlib import Path
+    from . import genes
+    from .config import preset
+    if not os.path.isfile(args.input):
+        return _err(f"input not found: {args.input}")
+    p = preset(args.platform)
+    p.threads, p.taxon, p.gencode = args.threads, args.taxon, args.gencode
+    db = genes.db_dir(p) / "ann.dmnd"
+    if not db.is_file():
+        return _err(f"diamond DB not found: {db} (set MTASM_DB to the directory holding ann.dmnd)")
+    if tools.find("diamond") is None:
+        return _err("diamond not found (conda env hifi_mt has it; or put it on PATH)")
+    rdir = genes.rrna_dir(p)
+    if not (rdir.is_dir() and any(rdir.glob("*.hmm"))):
+        print(f"mtasm genes: warning: no rRNA HMMs in {rdir} (set MTASM_RRNA_HMM); PCGs only", file=sys.stderr)
+    wd = Path(args.workdir) if args.workdir else Path(tempfile.mkdtemp(prefix="mtasm_genes_"))
+    try:
+        hits = genes.locate_genes(args.input, p, wd)
+    except tools.ToolError as e:
+        return _err(str(e))
+    finally:
+        if not args.workdir:
+            shutil.rmtree(wd, ignore_errors=True)
+    hits = sorted(hits, key=lambda h: (h.node, h.start, h.end, h.gene))
+    fh = _out(args.out)
+    try:
+        fh.write("\t".join(GENES_COLS) + "\n")
+        for h in hits:
+            fh.write("\t".join(str(x) for x in (h.node, h.gene, h.start + 1, h.end, "+" if h.strand >= 0 else "-",
+                                                 f"{h.score:g}", f"{h.qcov:.4f}", h.source, h.nfrag)) + "\n")
+    finally:
+        if fh is not sys.stdout:
+            fh.close()
+    return 0
+
+
+CIRC_COLS = ("seq", "length", "out_length", "status", "evidence", "method", "overlap", "identity", "period", "copies",
+             "span_reads", "clipped", "conflict")
+_CIRC_STATUS = {"yes": "circular", "unverified": "unresolved", "hint": "unresolved", "no": "linear"}
+
+
+def cmd_circ(args) -> int:
+    """mtasm circ: per sequence circ.circularize + circ.circ_evidence (as core.paths.replicons does) -> report TSV + FASTA."""
+    from .config import preset
+    from .core import circ
+    from .io.fastx import read_fastx, write_fasta
+    if not os.path.isfile(args.input):
+        return _err(f"input not found: {args.input}")
+    for r in args.reads or []:
+        if not os.path.isfile(r):
+            return _err(f"reads not found: {r}")
+    p = preset(args.platform)
+    p.threads = args.threads
+    try:
+        recs = [(r.name, r.seq) for r in read_fastx(args.input)]
+    except (ValueError, OSError) as e:
+        return _err(f"cannot read {args.input}: {e}")
+    cuts = {}
+    for name, seq in recs:
+        cuts[name] = circ.circularize(seq, p)            # (cut_seq, method 'tandem' | 'overlap' | '', SelfOv | Tandem | None)
+    pafs, refs = None, {}
+    if args.reads:
+        recs_r = [r for f in args.reads for r in read_fastx(f)]       # Rec list: map_reads / _reads_list accept it as is
+        pad = circ.pad_for(circ._reads_list(recs_r), p)
+        refs = {n: circ.ext_seq(c[0], pad) for n, c in cuts.items() if c[1]}
+        if refs:
+            try:
+                pafs = circ.map_reads(refs, recs_r, p, workdir=args.workdir)
+            except tools.ToolError as e:
+                return _err(str(e))
+    rows, out = [], []
+    for name, seq in recs:
+        cut, method, obj = cuts[name]
+        if method:
+            ev = circ.circ_evidence(cut, pafs[name] if pafs is not None else None, p, e1=method,
+                                    ext_len=len(refs[name]) if name in refs else None)
+        else:
+            ev = circ.circ_evidence(seq, None, p)       # linear: no junction to test (core.paths.replicons does the same)
+        status = _CIRC_STATUS.get(ev.circular, "unresolved")
+        ov = len(seq) - len(cut) if method else ev.overlap
+        ident = obj.identity if obj is not None else ev.identity
+        period = obj.period if method == "tandem" else ev.period
+        copies = obj.copies if obj is not None else ev.copies
+        oseq = cut if status == "circular" else seq
+        out.append((name, oseq))
+        rows.append((name, len(seq), len(oseq), status, ev.circular, method or "-", ov, f"{ident:.4f}", period, f"{copies:.2f}",
+                     "NA" if ev.span_reads is None else ev.span_reads, ev.clipped, int(ev.conflict)))
+    if args.out:
+        write_fasta(args.out, out)
+    fh = _out(args.report)
+    try:
+        fh.write("\t".join(CIRC_COLS) + "\n")
+        for r in rows:
+            fh.write("\t".join(str(x) for x in r) + "\n")
+    finally:
+        if fh is not sys.stdout:
+            fh.close()
+    return 0
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     if args.cmd == "doctor":
         return cmd_doctor(args)
+    if args.cmd == "genes":
+        return cmd_genes(args)
+    if args.cmd == "circ":
+        return cmd_circ(args)
     if args.cmd == "table":
         from .table import table
         return table(args.rundirs, args.fields.split(",") if args.fields else None, args.header, args.strict)

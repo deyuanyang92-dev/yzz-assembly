@@ -15,6 +15,18 @@ def _open(path):
     return open(path, "rt")
 
 
+def open_binary(path: str):
+    """Binary read handle; .gz through ISA-L igzip when the isal package is installed (inflate ~3.7x faster than zlib on a
+    single-stream gz, S10 measured 650 vs 175 MB/s; pigz -d is no faster), else gzip. (Was reads.sample._open_gz.)"""
+    if path.endswith(".gz"):
+        try:
+            from isal import igzip
+            return igzip.open(path, "rb")
+        except ImportError:
+            return gzip.open(path, "rb")
+    return open(path, "rb")
+
+
 def read_fastx(path):
     """Yield Rec(name, desc, seq, qual); qual is None for FASTA. Auto-detects format."""
     with _open(path) as f:

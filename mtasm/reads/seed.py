@@ -5,7 +5,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from mtasm import profile as prof, tools
 from mtasm.config import Params
-from mtasm.core import genes, taxon
+from mtasm import genes
+from mtasm.core import taxon
 from mtasm.io.fastx import read_fastx, write_fasta
 from mtasm.io.gfa import parse_gfa_unitigs  # noqa: F401  (moved to io/gfa.py; kept here for compatibility)
 from mtasm.reads import sample as smp

@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from mtasm.io.fastx import open_binary
 
 _SRC = Path(__file__).with_name("mtasm_sample.c")
 _RGZ_CLI = "import sys; from rapidgzip import cli; sys.exit(cli())"
@@ -75,8 +76,7 @@ def sample_c(paths, tmp, frac: float, p, key: str | None = None) -> tuple | None
     if exe is None:
         return None
     for x in paths:
-        from mtasm.reads.sample import _open_gz
-        with _open_gz(x) as f:
+        with open_binary(x) as f:
             if f.read(1) != b"@":
                 return None
     n = b = 0

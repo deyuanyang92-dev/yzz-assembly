@@ -1,10 +1,10 @@
 """Step 4: candidates from an external assembly graph (Oatk / Flye / hifiasm GFA), DESIGN_GFA_AND_GRAPH.md §3.3-3.4, §7.1-7.2, §7.5.
 
 candidates_from_graph() has the contract of paths.candidates_from_sdbg(): (cands, unresolved). Every component of the mt
-subgraph (contigs.screen.mt_subgraph) is classified in this order (§3.3): too large -> unresolved_part; single-node ring
+subgraph (core.screen.mt_subgraph) is classified in this order (§3.3): too large -> unresolved_part; single-node ring
 (u+ -> u+ loop or circ_flag; a u+ -> u- hairpin is not a ring, H1/H2); Flye multi-edge circular path hint; simple multi-node
 cycle; linear chain; anything else (theta, branching, repeats) -> copy numbers by flow conservation (copynum.propagate_copy) and,
-with reads only, read threading (sdbg.thread.resolve_walks) after conservative noise-edge culling (cull_noise_edges). Without
+with reads only, read threading (mtasm.walks.resolve_walks) after conservative noise-edge culling (cull_noise_edges). Without
 reads a repeat is never guessed (§5 item 7). Hairpin rules only ever block a ring or demote it (§7.2.2 guard).
 """
 from __future__ import annotations
@@ -14,18 +14,14 @@ from mtasm.core import circ
 from mtasm.copynum import propagate_copy, weighted_median
 from mtasm.model import PathCand
 from mtasm.io.fastx import revcomp
+from mtasm.walks import resolve_walks
 
-# Module constants (§3.1: not in Params, the stage hash stays unchanged; Step 6 may move them).
+# Module constants (§3.1: not in Params, the stage hash stays unchanged). The screen / mt_subgraph ones live in core/screen.py
+# since Phase 2 and are re-exported here (old names; patch them on mtasm.core.screen, which the functions read).
+from mtasm.core.screen import (GRAPH_MAX_HOPS, GRAPH_NEIGHBOUR_DEPTH_FRAC, SCREEN_DEPTH_MULT,  # noqa: F401,E402
+                               SCREEN_FIRST_MAX_LEN, SCREEN_MAX_BASES, SCREEN_MIN_NODE, SCREEN_SMALL_BUDGET,
+                               SCREEN_SMALL_COMP_BASES, SCREEN_SMALL_DEPTH_FRAC)
 GRAPH_MAX_NODES = 200              # §3.1: a larger mt component is not enumerated (graph_too_large)
-GRAPH_MAX_HOPS = 3                 # §3.1: mt_subgraph neighbourhood
-GRAPH_NEIGHBOUR_DEPTH_FRAC = 0.1   # §3.1 / §7.1.4: x weighted-median seed depth of the seed's own graph component
-SCREEN_MIN_NODE = 500              # §3.2
-SCREEN_MAX_BASES = 200_000_000     # §3.2: above this the prefilter keeps only circular / high-depth nodes (+ small components)
-SCREEN_DEPTH_MULT = 3.0            # §3.2: depth >= this x global length-weighted median depth (nuclear reference)
-SCREEN_SMALL_COMP_BASES = 500_000  # §7.5 fix 2 (was 2_000_000 in §7.1.4)
-SCREEN_SMALL_DEPTH_FRAC = 0.5      # §7.5 fix 2: a small component needs circ_flag or max depth >= this x global median
-SCREEN_SMALL_BUDGET = 20_000_000   # §7.5 fix 2: total bases let in by the small-component rule, (circ_flag, depth) descending
-SCREEN_FIRST_MAX_LEN = 150_000     # R6: big input without usable depth -> first locate_pcg pass on nodes / contigs <= this (or circ_flag)
 CULL_FRAC = 0.1                    # §7.2.3: s(e) <= this x top
 CULL_MIN_TOP = 5                   # §7.2.3: top >= this
 CULL_MAX_ROUNDS = 50               # §7.2.3
@@ -449,12 +445,11 @@ def collapse_bubbles(G, I, sc, depth, p: Params) -> tuple:
 
 def candidates_from_graph(g, p: Params, reads=None, workdir=None) -> tuple:
     """External GFA -> (cands, unresolved), same contract as paths.candidates_from_sdbg (DESIGN_GFA §3.3).
-    Seeds are the nodes carrying gene hits (Node.genes, filled by contigs.screen.screen_graph); when no node has any,
+    Seeds are the nodes carrying gene hits (Node.genes, filled by core.screen.screen_graph); when no node has any,
     screen_graph is run here. Optional g.circ_paths ([[(seg, '+'|'-'), ...]], Flye multi-edge circular paths) are tried as
     form 3. Every candidate has source='graph' and segs with the original segment names."""
-    from mtasm.contigs.screen import mt_subgraph, screen_graph
+    from mtasm.core.screen import mt_subgraph, screen_graph
     from mtasm.core.paths import _circ_or_linear
-    from mtasm.sdbg.thread import resolve_walks
     seeds = {n.id for n in g.nodes.values() if n.genes}
     if not seeds:
         seeds, _ = screen_graph(g, p, workdir)

@@ -14,7 +14,8 @@ import traceback
 from pathlib import Path
 from mtasm import profile as prof, tools
 from mtasm.config import Params
-from mtasm.core import canon as cn, decide as dc, genes, paths, polish as pl
+from mtasm import genes
+from mtasm.core import canon as cn, decide as dc, paths, polish as pl
 from mtasm.io.fastx import read_fastx, write_fasta
 from mtasm.reads import recruit as rc, sample as smp, seed as sd
 from mtasm.sdbg import graph as sg, thread as th
@@ -479,7 +480,7 @@ def _contig_cands(contigs: dict, p: Params, wd: Path) -> tuple:
     total stays <= SCREEN_MAX_BASES, for numt_flag); gene-bearing ones -> paths.candidates_from_contigs. A long contig flagged by
     numt_flag -> unres {"reason": "numt_candidate"}, no candidate. Returns (cands, unres, info)."""
     from mtasm.contigs.load import numt_flag
-    from mtasm.contigs.screen import fasta_screen_sets
+    from mtasm.core.screen import fasta_screen_sets
     first, fallback, mode = fasta_screen_sets(contigs, p)
     info = {"n_contigs": len(contigs), "screen_mode": mode, "screened": len(first), "long": sum(1 for s in contigs.values() if len(s) > p.max_mt_len),
             "fallback": False, "short_ignored": sum(1 for s in contigs.values() if len(s) < p.screen_min)}
@@ -518,7 +519,7 @@ def _core_graph(run: Run, g, contigs: dict | None, reads, outjson: Path, utg_src
     """Function B core and --assembler flye core (DESIGN_GFA §3.5-3.6): screen_graph -> candidates_from_graph (GFA) or
     _contig_cands (FASTA) -> replicons -> decide -> GFA export (input graph's mt components) -> polish (with reads) -> canon.
     result.json has the same keys as _core plus "unresolved" (candidates_from_graph diagnostics) and "input"."""
-    from mtasm.contigs.screen import mt_subgraph, prefilter, screen_graph
+    from mtasm.core.screen import mt_subgraph, prefilter, screen_graph
     from mtasm.core.graphcand import candidates_from_graph
     p = run.p
     wd = run.work / "core"

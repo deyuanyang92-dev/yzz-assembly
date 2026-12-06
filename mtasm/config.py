@@ -285,7 +285,7 @@ STAGE_OWN_FIELDS: dict = {
     # asm/flye.py: --pacbio-hifi / --nano-hq
     "flye": frozenset({"platform"}),
     "core": frozenset({
-        # core/graphcand.py (graph path) + contigs/screen.py, contigs/load.py
+        # core/graphcand.py (graph path) + core/screen.py, contigs/load.py
         "bubble_arm_min_shared", "graph_ring_trim", "screen_max",
         # core/decide.py
         "max_mt_len", "numt_gene_frac", "numt_flank", "numt_rule", "dimer_min_period", "dimer_identity",

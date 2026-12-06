@@ -54,6 +54,7 @@ class AsmGraph:
     edges: list = field(default_factory=list)
     source: str = "gfa"      # sdbg | gfa | fasta
     has_reads: bool = False
+    paths: list = field(default_factory=list)   # GFA P lines [(name, [(seg, '+'|'-'), ...])] (io.gfa.parse_gfa); not circ_paths
 
 
 @dataclass

@@ -1,4 +1,7 @@
-"""Package layering (DESIGN_GFA 7.3.2): io/ and sdbg/ never import mtasm.core; core imports sdbg only inside functions of paths.py / graphcand.py (both listed in DESIGN 7.3.2)."""
+"""Package layering (DESIGN_GFA 7.3.2; Phase 2): io/ and sdbg/ never import mtasm.core; core imports sdbg only inside functions of
+paths.py (graphcand.py uses the layer-neutral mtasm.walks since Phase 2); core never imports contigs; no import cycle between
+any two mtasm modules, counting lazy (function-level) imports too."""
+import collections
 import ast
 from pathlib import Path
 import mtasm
@@ -52,7 +55,87 @@ def test_sdbg_does_not_import_core():
 
 
 def test_core_imports_sdbg_only_lazily_in_paths():
-    assert _bad("core", "mtasm.sdbg", allow_func_in=("paths.py", "graphcand.py")) == []
+    assert _bad("core", "mtasm.sdbg", allow_func_in=("paths.py",)) == []
+
+
+def test_core_never_imports_contigs():
+    assert _bad("core", "mtasm.contigs") == []
+
+
+def test_walks_is_layer_neutral():
+    """mtasm/walks.py (pure resolve_walks) imports no sdbg / core / contigs / reads / io and no numpy."""
+    mods = [m for m, _ in _imports(PKG / "walks.py", "mtasm")]
+    assert not [m for m in mods if m.split(".")[0] == "numpy" or m.startswith(("mtasm.sdbg", "mtasm.core", "mtasm.contigs",
+                                                                               "mtasm.reads", "mtasm.io"))]
+
+
+def _module_graph():
+    """{module: {imported mtasm modules}} over every import (top-level and lazy) of every file in the package."""
+    files = {}
+    for f in PKG.rglob("*.py"):
+        parts = f.relative_to(PKG.parent).with_suffix("").parts
+        m = ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+        files[m] = f
+    E = collections.defaultdict(set)
+    for m, f in files.items():
+        pkg = m if f.name == "__init__.py" else m.rsplit(".", 1)[0]
+        for mod, _ in _imports(f, pkg):
+            if mod in files and mod != m and files[mod].name != "__init__.py":
+                E[m].add(mod)
+    return files, E
+
+
+# Cycles allowed on purpose (keep empty; add a (frozenset of modules) only when one is truly unavoidable, with a reason).
+CYCLE_ALLOWLIST: set = set()
+
+
+def test_no_import_cycles_including_lazy():
+    files, E = _module_graph()
+    idx, low, on, st, sccs, n = {}, {}, set(), [], [], [0]
+
+    def sc(v):                                                   # Tarjan (graph is ~50 nodes: recursion is fine)
+        idx[v] = low[v] = n[0]
+        n[0] += 1
+        st.append(v)
+        on.add(v)
+        for w in sorted(E.get(v, ())):
+            if w not in idx:
+                sc(w)
+                low[v] = min(low[v], low[w])
+            elif w in on:
+                low[v] = min(low[v], idx[w])
+        if low[v] == idx[v]:
+            c = set()
+            while True:
+                w = st.pop()
+                on.discard(w)
+                c.add(w)
+                if w == v:
+                    break
+            if len(c) > 1:
+                sccs.append(frozenset(c))
+    for v in sorted(files):
+        if v not in idx:
+            sc(v)
+    assert [sorted(c) for c in sccs if c not in CYCLE_ALLOWLIST] == []
+    assert "mtasm.core.graphcand" in E and "mtasm.core.screen" in E["mtasm.core.graphcand"]    # the scan sees lazy imports
+
+
+def test_phase2_moved_names_are_the_same_objects():
+    import mtasm.walks as w
+    import mtasm.sdbg.thread as th
+    import mtasm.core.screen as cs
+    import mtasm.contigs.screen as old_screen
+    from mtasm.contigs import screen as old_screen2
+    from mtasm.core import graphcand
+    from mtasm.io import fastx
+    from mtasm.reads import sample
+    for k in ("ThreadResult", "count_triples", "resolve_walks", "_preds", "HAIRPIN_CHECK"):
+        assert getattr(th, k) is getattr(w, k)
+    assert old_screen is cs and old_screen2 is cs
+    for k in ("GRAPH_MAX_HOPS", "GRAPH_NEIGHBOUR_DEPTH_FRAC", "SCREEN_MAX_BASES", "SCREEN_MIN_NODE", "SCREEN_FIRST_MAX_LEN"):
+        assert getattr(graphcand, k) == getattr(cs, k)
+    assert sample._open_gz is fastx.open_binary
 
 
 def test_core_shims_are_the_same_objects():
@@ -62,6 +145,15 @@ def test_core_shims_are_the_same_objects():
     assert cm.AsmGraph is mtasm.model.AsmGraph
     assert cc.estimate_copy is mtasm.copynum.estimate_copy
     assert set(cm.__all__) <= set(dir(mtasm.model)) and set(cc.__all__) <= set(dir(mtasm.copynum))
+
+
+def test_public_genes_is_core_genes():
+    import mtasm.genes as pub
+    from mtasm import genes as pub2
+    from mtasm.core import genes as cg
+    assert pub is cg and pub2 is cg
+    for k in ("locate_pcg", "locate_rrna", "locate_genes", "summarize", "canon_gene", "db_dir", "rrna_dir"):
+        assert getattr(pub, k) is getattr(cg, k)
 
 
 def test_deduplicated_helpers_are_reexported():

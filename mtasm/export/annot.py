@@ -19,7 +19,7 @@ from Bio.SeqRecord import SeqRecord
 
 from .. import tools
 from ..config import Params, ExportParams
-from ..core import genes as cg
+from .. import genes as cg
 from ..io.fastx import read_fastx, write_fasta
 
 _PRODUCT = {"ATP6": "ATP synthase F0 subunit 6", "ATP8": "ATP synthase F0 subunit 8", "COX1": "cytochrome c oxidase subunit I",
