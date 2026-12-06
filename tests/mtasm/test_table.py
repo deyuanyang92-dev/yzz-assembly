@@ -58,3 +58,35 @@ def test_unknown_field_exit2(tmp_path, capsys):
     assert main(["table", "--fields", "status,bogus", a]) == 2
     cap = capsys.readouterr()
     assert "bogus" in cap.err and cap.out == ""
+
+
+# R7: structure copied from a real fresh run (runs/r7_table/ERR12760787/status.json, mtasm reads, default --keep 1):
+# export/writer.py writes the top-level "graph" record AND outputs.graph (list of copied files); graph.written reads the former.
+REAL = {"status": "complete", "kind": "circles", "exit_code": 0, "n_circles": 1, "n_partial": 0, "n_unresolved": 0,
+        "reasons": [], "replicons": [{"id": "c0", "length": 15861, "depth": 7.2}],
+        "graph": {"written": True, "reason": "",
+                  "stats": {"ov_mismatch": 0, "utg": {"segments": 1, "links": 1, "paths": 0, "bases": 15862},
+                            "mito": {"segments": 1, "links": 1, "paths": 1, "bases": 15862}},
+                  "files": ["utg.gfa", "mito.gfa", "mito.paths.tsv"]},
+        "outputs": {"mt_circles": ["mt_circles/ERR12760787_c0.fasta"], "mtgenes": [],
+                    "graph": ["graph/ERR12760787.utg.gfa", "graph/ERR12760787.mito.gfa", "graph/ERR12760787.mito.paths.tsv"]},
+        "work_cleaned": {"files": 5, "bytes": 4468390, "level": 1}}
+
+
+def test_real_run_structure(tmp_path, capsys):
+    a = _mk(tmp_path, "ERR12760787", REAL)
+    assert main(["table", a]) == 0
+    assert capsys.readouterr().out.rstrip("\n").split("\t") == \
+        ["ERR12760787", "complete", "circles", "0", "1", "0", "0", "", "15861", "7.2", "true", "4468390"]
+    assert main(["table", "--fields", "graph.written,graph.files,graph.stats.mito.paths,outputs.graph", a]) == 0
+    assert capsys.readouterr().out.rstrip("\n").split("\t")[1:] == \
+        ["true", "utg.gfa,mito.gfa,mito.paths.tsv", "1",
+         "graph/ERR12760787.utg.gfa,graph/ERR12760787.mito.gfa,graph/ERR12760787.mito.paths.tsv"]
+
+
+def test_real_terminal_graph_record_wins_over_outputs(tmp_path, capsys):
+    """A terminal run writes graph = {written: false, reason: terminal:...} and outputs.graph = []: false, never empty."""
+    st = dict(REAL, status="terminal", graph={"written": False, "reason": "terminal:no_seed"}, outputs={"graph": []})
+    a = _mk(tmp_path, "t", st)
+    assert main(["table", "--fields", "graph.written,graph.reason", a]) == 0
+    assert capsys.readouterr().out.rstrip("\n").split("\t")[1:] == ["false", "terminal:no_seed"]
