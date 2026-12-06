@@ -47,6 +47,8 @@ def test_c_equals_python(tmp_path, gz):
 
 @pytest.mark.parametrize("dec", ["rapidgzip", "isal", "pigz", "gzip"])
 def test_decompressor_invariant(tmp_path, dec):
+    if dec == "isal":
+        pytest.importorskip("isal")
     fq = _fq(tmp_path / "a.fq")
     with open(fq, "rb") as a, gzip.open(str(fq) + ".gz", "wb") as b:
         b.write(a.read())
@@ -72,6 +74,8 @@ def test_multi_input_and_fallback(tmp_path):
 @pytest.mark.parametrize("dec", ["isal", "gzip"])
 def test_multiline_fastq_gz_falls_back(tmp_path, dec):
     """Irregular (wrapped) FASTQ big enough to fill the pipe: sampler exits 3, the decompressor dies of EPIPE -> fallback, no error."""
+    if dec == "isal":
+        pytest.importorskip("isal")                 # python module isal (not the igzip binary) backs --sample-decomp isal
     fq = tmp_path / "w.fq"
     with open(fq, "w") as f:
         for i in range(4000):
