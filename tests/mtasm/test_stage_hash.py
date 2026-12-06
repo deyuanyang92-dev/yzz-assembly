@@ -10,6 +10,7 @@ annotated function arguments; the other forms do not occur in mtasm/ today.
 """
 import ast
 import dataclasses
+import re
 from pathlib import Path
 import pytest
 from mtasm import config
@@ -102,6 +103,19 @@ def test_every_field_is_classified():
         assert STAGE_FIELDS[STAGE_ORDER[i - 1]] <= STAGE_FIELDS[s]
 
 
+def _annotation_names(node):
+    """Identifier names in an annotation (ast.Name / ast.Attribute / string ast.Constant); no ast.unparse (needs Python 3.9)."""
+    names = set()
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Name):
+            names.add(sub.id)
+        elif isinstance(sub, ast.Attribute):
+            names.add(sub.attr)
+        elif isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+            names.update(re.findall(r"[A-Za-z_]\w*", sub.value))
+    return names
+
+
 def test_params_annotated_args_use_known_aliases():
     """A function argument annotated Params must be named p / params / P, else the scan above would not see its reads."""
     bad = []
@@ -109,8 +123,8 @@ def test_params_annotated_args_use_known_aliases():
         for n in ast.walk(ast.parse(path.read_text())):
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for a in n.args.args + n.args.kwonlyargs:
-                    if a.annotation is not None and "Params" in ast.unparse(a.annotation) \
-                            and "ExportParams" not in ast.unparse(a.annotation) and a.arg not in ALIASES:
+                    if a.annotation is not None and "Params" in _annotation_names(a.annotation) \
+                            and a.arg not in ALIASES:
                         bad.append(f"{path.name}:{n.name}({a.arg})")
     assert not bad, bad
 
