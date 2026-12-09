@@ -13,7 +13,7 @@ def _fq(path, n, L=100):
 def _patch(monkeypatch, verdicts):
     calls = []
 
-    def fake(reads, p, wd):
+    def fake(reads, p, wd, retry=True):
         calls.append(str(reads))
         r = sd.SeedResult()
         r.status = verdicts[len(calls) - 1]
