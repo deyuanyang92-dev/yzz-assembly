@@ -125,7 +125,14 @@ def thread_component(c, p: Params | None = None) -> ThreadResult:
                     break
             if attempts[-1].status == "resolved":
                 break
-    res = next((a for a in attempts if a.status == "resolved"), None) or min(attempts, key=lambda a: len(a.unresolved))
+    res = next((a for a in attempts if a.status == "resolved"), None)
+    if res is None and p.linear_solver:               # P2: no ring solution -> try the open-path (linear + ITR) solver on each attempt
+        from mtasm.sdbg.linear import solve_linear
+        for a in attempts:
+            lr = solve_linear(a.comp or c, p)
+            if lr is not None:
+                return lr
+    res = res or min(attempts, key=lambda a: len(a.unresolved))
     res.comp = res.comp or c
     return res
 

@@ -45,6 +45,8 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--no-repfill", action="store_true", help="do not replace a masked ring's repeat with the median spanning read")
         p.add_argument("--no-itr-span-check", action="store_true",
                        help="do not count reads across the inverted terminal repeat of a linear replicon (diagnosis only; off with --repeat-mask off)")
+        p.add_argument("--linear-solver", choices=["on", "off"], default="on",
+                       help="on (default): a linear mt with inverted terminal repeats is solved as an open path (sdbg/linear.py); off = old behaviour")
         p.add_argument("--sample-workers", type=int, default=-1, help="python sampler workers: -1 auto, 0 = old serial path")
         p.add_argument("--sample-backend", choices=["c", "python"], default="c",
                        help="c (S11 default: decompressor | C filter, same reads as python) or python (S10 path)")
@@ -384,6 +386,7 @@ def main(argv=None) -> int:
         p.sample_workers = args.sample_workers
         p.annotate_partial = args.annotate_partial
         p.repeat_mask, p.repfill = args.repeat_mask, not args.no_repfill
+        p.linear_solver = args.linear_solver == "on"
         p.itr_span_check = not args.no_itr_span_check and args.repeat_mask != "off"
         if args.syncasm_fallback_gb is not None:
             p.syncasm_fallback_gb = args.syncasm_fallback_gb

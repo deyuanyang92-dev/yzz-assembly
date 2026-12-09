@@ -25,7 +25,7 @@ MODULE_STAGES = {
     "reads/sample.py": ("sample",), "reads/fastsample.py": ("sample",),
     "reads/seed.py": ("seed",), "core/taxon.py": ("seed", "recruit", "core"), "core/genes.py": ("seed", "recruit", "core"),
     "reads/recruit.py": ("recruit",), "sdbg/bridge.py": CORE_ALGO,
-    "sdbg/graph.py": CORE_ALGO, "sdbg/thread.py": CORE_ALGO, "walks.py": CORE_ALGO, "sdbg/syncmer.py": CORE_ALGO, "sdbg/spell.py": CORE_ALGO,
+    "sdbg/graph.py": CORE_ALGO, "sdbg/thread.py": CORE_ALGO, "sdbg/linear.py": CORE_ALGO, "seqov.py": CORE_ALGO, "walks.py": CORE_ALGO, "sdbg/syncmer.py": CORE_ALGO, "sdbg/spell.py": CORE_ALGO,
     "copynum.py": CORE_ALGO, "core/paths.py": CORE_ALGO, "core/circ.py": CORE_ALGO, "core/repcheck.py": CORE_ALGO,
     "asm/flye.py": ("flye",),
     "core/graphcand.py": ("core",), "core/decide.py": ("core",), "core/polish.py": ("core",), "core/canon.py": ("core",),

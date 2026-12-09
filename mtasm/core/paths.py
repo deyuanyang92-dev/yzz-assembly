@@ -102,6 +102,11 @@ def candidates_from_sdbg(results, p: Params, reads=None, workdir=None):
                                   circular_graph=True, kind="resolved", repeats=path_repeats(g, r.path, r.visits),
                                   depth=r.base_depth, source="sdbg",
                                   segs=[(f"{g.tag}.{o >> 1}", "+" if o & 1 == 0 else "-") for o in r.path], repeat_fill=rf))
+        elif r.status == "linear" and r.seq:            # P2: open path with an ITR (sdbg/linear.py); linear_class judges the ends
+            g = c.sdbg
+            cands.append(PathCand(id=f"c{len(cands)}", seq=r.seq, length=len(r.seq), steps=[(o >> 1, o & 1) for o in r.path],
+                                  circular_graph=False, kind="linear", depth=r.base_depth, source="sdbg",
+                                  segs=[(f"{g.tag}.{o >> 1}", "+" if o & 1 == 0 else "-") for o in r.path], repeat_fill=rf))
         elif r.status == "simple":
             for u in sorted(c.uids, key=lambda x: -len(c.sdbg.uts[x].path)):
                 seq = spell_unitig(c.sdbg, u)

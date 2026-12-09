@@ -190,6 +190,8 @@ class Params:
     repfill_flank: int = 400                # unique 25-mer anchors within this many bp on each side of a desert
     repeat_het_min_bp: int = 50             # repeat_len_heterogeneous: max - min spanning length > max(this,
     repeat_het_frac: float = 0.1            #   this * median)
+    linear_solver: bool = True              # P2: open-path solver for linear mt with an ITR (sdbg/linear.py); False = old behaviour (unresolved)
+    itr_max: int = 3000                     # P2: overlap_max of the ITR test in the linear branch only (bp)
     itr_span_check: bool = True             # H4 linear replicons with an ITR: count reads anchored inside running to each end (diagnosis only)
     minicircle_shared_len: int = 1000
     minicircle_shared_identity: float = 0.95
@@ -301,7 +303,7 @@ STAGE_OWN_FIELDS: dict = {
         # sdbg/bridge.py (repeat span) + the ITR span check in paths.replicons
         "repeat_mask", "lowcx_max_3mers", "repeat_tandem", "repeat_tandem_unit_max", "repeat_tandem_min_copies",
         "repeat_tandem_min_reads", "repfill", "repfill_min_len", "repfill_flank", "repeat_het_min_bp", "repeat_het_frac",
-        "itr_span_check",
+        "itr_span_check", "linear_solver", "itr_max",
         # core/circ.py (all of it: paths calls into circ)
         "overlap_min", "overlap_max", "overlap_identity", "tandem_min_copies", "tandem_identity", "span_anchor",
         "span_min_reads", "clip_conflict_frac", "rotate_pad", "end_pileup_min", "end_pileup_frac", "end_pileup_window",
