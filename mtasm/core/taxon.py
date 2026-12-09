@@ -7,6 +7,7 @@ but do not, 'neutral' when there is no hit at all (not foreign: lesson of R4 con
 from __future__ import annotations
 import tempfile
 from collections import defaultdict
+from functools import lru_cache
 from pathlib import Path
 
 from .genes import db_dir, run_diamond
@@ -17,6 +18,27 @@ from ..config import Params
 def _lineage(sseqid: str) -> list[str]:
     parts = sseqid.split("|")
     return parts[3].split(";") if len(parts) > 3 else []
+
+
+@lru_cache(maxsize=4)
+def _lineage_tokens(faa: str) -> frozenset:
+    toks: set = set()
+    with open(faa) as f:
+        for l in f:
+            if l.startswith(">"):
+                toks.update(t.lower() for t in _lineage(l[1:].strip().split()[0]))
+    return frozenset(toks)
+
+
+def absent_in_db(p: Params) -> bool:
+    """A3 (T16a): True when p.taxon occurs in no lineage of the metasm library (the faa next to metasm.dmnd, same index as qc / geneqc). The vote
+    is then neutral (unknown, never foreign). False when there is no taxon, no library FASTA (cannot tell) or the taxon is present."""
+    if not p.taxon:
+        return False
+    faa = db_dir(p) / "metasm.faa"
+    if not faa.is_file():
+        return False
+    return p.taxon.lower() not in _lineage_tokens(str(faa))
 
 
 def taxon_vote(fasta, taxon: str | None, p: Params, workdir=None) -> dict:
@@ -36,9 +58,10 @@ def taxon_vote(fasta, taxon: str | None, p: Params, workdir=None) -> dict:
         if len(lin) > p.taxon_depth_index:
             groups[q][lin[p.taxon_depth_index]] += span
     votes: dict = {}
+    absent = bool(taxon) and absent_in_db(p) and taxon == p.taxon       # A3: nothing to vote against -> neutral
     for q in tot:
         best = max(groups[q].items(), key=lambda kv: (kv[1], kv[0]))[0] if groups[q] else None
-        if not taxon:
+        if not taxon or absent:
             v = "neutral"
         else:
             v = "in" if inn[q] > p.taxon_in_frac * tot[q] else "out"

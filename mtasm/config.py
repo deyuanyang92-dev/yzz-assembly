@@ -187,6 +187,9 @@ class Params:
     polish_min_cov: int = 3
     polish_min_frac: float = 0.6
     polish_homopolymer_frac: float = 0.7
+    polish_compete: bool = True             # A1 (T16a): polish each replicon with the reads assigned to it by competitive mapping to all replicons
+    polish_min_ident: float = 0.99          # A1: reads aligning with divergence > 1 - this are not used to polish
+    polish_max_change_frac: float = 0.005   # A1: polish changing > this fraction of the length is rejected (original kept, polish_suspect)
     polish_hp_min_run: int = 3              # S7: an indel inside a run of >= this many identical bases is homopolymer-type
 
     # --- canon (5.8) / decide (5.9), S7 ---
@@ -356,6 +359,7 @@ STAGE_OWN_FIELDS: dict = {
         "redundant_ext_identity", "redundant_zero_identity", "foreign_f1_min_pid",
         # core/polish.py
         "polish_rounds", "polish_min_cov", "polish_min_frac", "polish_homopolymer_frac", "polish_hp_min_run",
+        "polish_compete", "polish_min_ident", "polish_max_change_frac",
         # core/canon.py
         "canon_skip_clean", "canon_passes", "canon_stable_tol"}),
 }
@@ -423,7 +427,7 @@ def preset(platform: str = "HIFI") -> Params:
     if platform == "HIFI_SPARSE":      # the pre-review coarse sketch
         return Params(sync_delta=0.25, sdbg_ell=(24, 48, 96))
     if platform == "ONT":
-        return Params(platform="ONT", sync_k=21, polish_rounds=4,
+        return Params(platform="ONT", sync_k=21, polish_rounds=4, polish_min_ident=0.85, polish_max_change_frac=0.03,   # ONT reads are ~90-95 % identical, edits are many
                       recruit_min_identity=0.8, rel_min=0.2, map_preset="map-ont",
                       overlap_identity=0.95, tandem_identity=0.95)   # R6: ONT end overlaps / tandem copies are ~95 %, not 99 %
     raise ValueError(f"unknown platform {platform}")

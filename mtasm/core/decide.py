@@ -15,6 +15,7 @@ from mtasm.model import BRIDGE_REASONS   # low-complexity repeat (desert) not cl
 TERMINAL = ("foreign_only", "numt_only", "not_found", "resource_limit", "error")
 # partial3 A: thread failure reasons an unresolved_part may carry (walks.resolve_walks, sdbg/thread.thread_sdbg) when
 # Params.unres_reason_passthrough is on; kept as they are instead of being folded into linear_or_broken.
+TINY_CIRCLE_MIN = 100
 THREAD_REASONS = ("no_unique_start", "dead_end", "no_pair", "walk_cap", "hairpin", "multi_cycle", "unspellable")
 KIND = {"complete": "circles", "complete_with_partial": "circles+genes", "partial": "genes"}
 
@@ -30,6 +31,7 @@ class Decision:
     length_warnings: dict = field(default_factory=dict)   # id -> 'short' | 'long'
     n_unresolved: int = 0
     exit_code: int = 0
+    dropped_tiny: int = 0                              # A4: unassigned gene-less rings shorter than TINY_CIRCLE_MIN, dropped from export / status
 
     def summary(self) -> dict:
         return {"status": self.status, "kind": self.kind, "circles": [r.id for r in self.mt_circles],
@@ -158,6 +160,9 @@ def decide(rs: RepliconSet, p: Params | None = None, has_reads: bool = True, ter
             r.verdict = "linear_molecule"
         d.mt_partial.append(r)                         # (mt_partial keeps every non-circle mt record for export; status counts verdict == "partial" only)
     for r in rs.unassigned:
+        if r.best is not None and r.best.length < TINY_CIRCLE_MIN:      # A4 (T16a): a <100 bp "ring" is an assembly speck, not a replicon
+            d.dropped_tiny += 1
+            continue
         r.verdict, r.reason = "excluded", "unassigned_circle"
         d.excluded.append(r)
     d.excluded.extend(rs.redundant)                  # S9 F: contained in an mt ring; listed, never partial

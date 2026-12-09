@@ -113,12 +113,14 @@ def vote_edits(seq: str, pafs, p: Params) -> list:
     return vote_edits_cov(seq, pafs, p)[0]
 
 
-def _round(seq: str, reads, p: Params, workdir=None) -> tuple:
-    """One voting round. Returns (new_seq, stats dict)."""
+def _round(seq: str, reads, p: Params, workdir=None, pafs=None) -> tuple:
+    """One voting round. Returns (new_seq, stats dict). pafs: the alignments to vote with (polish_all passes the reads assigned to this
+    replicon); None = map all reads to seq alone (single-replicon behaviour)."""
     L = len(seq)
-    rl = circ._reads_list(reads)
-    pad = circ.pad_for(rl, p)
-    pafs = circ.map_reads({"ref": circ.ext_seq(seq, pad)}, reads, p, workdir=workdir)["ref"]
+    if pafs is None:
+        rl = circ._reads_list(reads)
+        pad = circ.pad_for(rl, p)
+        pafs = circ.map_reads({"ref": circ.ext_seq(seq, pad)}, reads, p, workdir=workdir)["ref"]
     edits, cov = vote_edits_cov(seq, pafs, p)
     nsub = sum(e.kind == "sub" for e in edits)
     ndel = sum(e.kind == "del" for e in edits)
@@ -138,6 +140,73 @@ def _round(seq: str, reads, p: Params, workdir=None) -> tuple:
     st = {"sub": nsub, "del": ndel, "ins": nins, "changes": nsub + ndel + nins,
           "mean_depth": round(float(cov.mean()), 2) if L else 0.0}
     return "".join(out), st
+
+
+def _divergence(a) -> float:
+    """Per-base divergence of one alignment: minimap2 de tag (gap-compressed), else NM / alignment block length."""
+    if "de" in a.tags:
+        return float(a.tags["de"])
+    if "NM" in a.tags and a.alen:
+        return float(a.tags["NM"]) / a.alen
+    return 1.0 - a.identity
+
+
+def assign_reads(refs: dict, reads, p: Params, workdir=None) -> dict:
+    """A1 (T16a): competitive read assignment. refs: id -> reference (callers pass circ.ext_seq). All reads are mapped to ALL references in one
+    minimap2 run; each read goes to the one target holding most of its matched bases (primary alignments only; all its alignments on that
+    target are kept) and is dropped when its divergence exceeds 1 - p.polish_min_ident. Returns {id: [Paf]}."""
+    allp = circ.map_reads(refs, reads, p, workdir=workdir)
+    best: dict = {}                                    # qname -> (matched bases, target)
+    tot: dict = defaultdict(lambda: defaultdict(int))
+    for tid, lst in allp.items():
+        for a in lst:
+            tot[a.qname][tid] += a.nmatch
+    for q, d in tot.items():
+        best[q] = max(d.items(), key=lambda kv: (kv[1], kv[0]))[0]
+    maxdiv = 1.0 - p.polish_min_ident
+    out: dict = {k: [] for k in refs}
+    for tid, lst in allp.items():
+        for a in lst:
+            if best.get(a.qname) == tid and _divergence(a) <= maxdiv:
+                out[tid].append(a)
+    return out
+
+
+def polish_all(seqs: dict, reads, p: Params | None = None, workdir=None) -> dict:
+    """A1 (T16a): polish every replicon with the reads assigned to it by competitive mapping (assign_reads), so a read of a diverged
+    homologous replicon (other haplotype, NUMT, DUI second genome) never votes its bases into this one. seqs: id -> sequence. Returns
+    id -> (polished_seq, stats). Guard: when the edits of a replicon exceed polish_max_change_frac * length the polish is rejected, the
+    original sequence is kept and stats["suspect"] is True. reads None -> no-op."""
+    p = p or Params()
+    cur = {k: v.upper() for k, v in seqs.items()}
+    orig = dict(cur)
+    stats = {k: {"rounds": 0, "changes": 0, "per_round": [], "mean_depth": 0.0} for k in cur}
+    if reads is None or not cur or not p.polish_compete:
+        return {k: polish(v, reads, p, workdir) if reads is not None and v else (v, stats[k]) for k, v in cur.items()}
+    rl = circ._reads_list(reads)
+    pad = circ.pad_for(rl, p)
+    active = {k for k, v in cur.items() if v}
+    for _ in range(p.polish_rounds):
+        if not active:
+            break
+        pafs = assign_reads({k: circ.ext_seq(v, pad) for k, v in cur.items() if v}, reads, p, workdir)
+        for k in sorted(active):
+            new, st = _round(cur[k], reads, p, workdir, pafs=pafs[k])
+            s = stats[k]
+            s["rounds"] += 1
+            s["per_round"].append(st)
+            s["mean_depth"] = st["mean_depth"]
+            s["changes"] += st["changes"]
+            cur[k] = new
+            if st["changes"] == 0:
+                active.discard(k)
+    for k in cur:
+        if stats[k]["changes"] > p.polish_max_change_frac * max(1, len(orig[k])):
+            stats[k]["suspect"] = True
+            stats[k]["rejected_changes"] = stats[k]["changes"]
+            stats[k]["changes"] = 0
+            cur[k] = orig[k]
+    return {k: (cur[k], stats[k]) for k in cur}
 
 
 def polish(seq: str, reads, p: Params | None = None, workdir=None) -> tuple:

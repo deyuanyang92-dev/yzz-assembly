@@ -1,0 +1,203 @@
+"""T16a: A1 competitive polish, A2 syncasm crash after utg.gfa, A3 taxon absent from the library, A4 tiny unassigned circles, A5 escalation_skipped."""
+import random
+import shutil
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from mtasm.config import Params
+from mtasm.core import decide as dc, paths, polish, taxon
+from mtasm.model import PathCand, Replicon, TaxonVote
+from mtasm import pipeline as pl
+from mtasm.reads import seed as sd
+
+HAS_MM = shutil.which("minimap2") is not None
+
+
+# ------------------------------------------------------------------ A1
+def _rand(rnd, n):
+    return "".join(rnd.choice("ACGT") for _ in range(n))
+
+
+def _diverge(rnd, s, frac, conserved=(0, 0)):
+    """substitutions at rate frac, except a conserved stretch [a, b) with 1 % (a haplotype pair that shares blocks)."""
+    out = []
+    for i, c in enumerate(s):
+        f = 0.01 if conserved[0] <= i < conserved[1] else frac
+        out.append(rnd.choice([x for x in "ACGT" if x != c]) if rnd.random() < f else c)
+    return "".join(out)
+
+
+def _reads(rnd, mol, n, rl=2500, tag="r"):
+    d = mol + mol
+    out = []
+    for j in range(n):
+        s = rnd.randint(0, len(mol) - 1)
+        out.append((f"{tag}{j}", d[s:s + rl]))
+    return out
+
+
+def _fq(path, recs):
+    with open(path, "w") as f:
+        for n, s in recs:
+            f.write(f"@{n}\n{s}\n+\n{'I' * len(s)}\n")
+
+
+@pytest.mark.skipif(not HAS_MM, reason="minimap2")
+def test_polish_all_low_depth_haplotype_not_rewritten(tmp_path):
+    rnd = random.Random(5)
+    F = _rand(rnd, 6000)
+    M = _diverge(rnd, F, 0.17, conserved=(1000, 3500))           # ~83 % identical overall, long conserved block
+    reads = _reads(rnd, F, 100, tag="F") + _reads(rnd, M, 20, tag="M")      # depth ~5:1
+    fq = tmp_path / "r.fq"
+    _fq(fq, reads)
+    p = Params(threads=4)
+    old, _ = polish.polish(M, str(fq), p)                       # old behaviour: every read votes
+    pol = polish.polish_all({"F": F, "M": M}, str(fq), p, tmp_path)
+    assert pol["F"][0] == F
+    assert pol["M"][0] == M                                      # the low-depth haplotype keeps its own bases
+    assert not pol["M"][1].get("suspect")
+    assert old != M                                              # the pre-T16a polish (all reads vote) does rewrite M
+
+
+@pytest.mark.skipif(not HAS_MM, reason="minimap2")
+def test_polish_all_fixes_errors_with_own_reads(tmp_path):
+    rnd = random.Random(8)
+    truth = _rand(rnd, 5000)
+    asm = truth[:2000] + ("A" if truth[2000] != "A" else "C") + truth[2001:]          # one substitution
+    _fq(tmp_path / "r.fq", _reads(rnd, truth, 40))
+    pol = polish.polish_all({"x": asm}, str(tmp_path / "r.fq"), Params(threads=4), tmp_path)
+    assert pol["x"][0] == truth and pol["x"][1]["changes"] == 1
+
+
+@pytest.mark.skipif(not HAS_MM, reason="minimap2")
+def test_polish_all_guard_rejects_big_change(tmp_path):
+    rnd = random.Random(9)
+    truth = _rand(rnd, 5000)
+    asm = _diverge(rnd, truth, 0.008)                             # 0.8 % wrong (reads still pass the 1 % filter): rewriting it is > 0.5 % of the length
+    _fq(tmp_path / "r.fq", _reads(rnd, truth, 60))
+    pol = polish.polish_all({"x": asm}, str(tmp_path / "r.fq"), Params(threads=4), tmp_path)
+    assert pol["x"][0] == asm.upper() and pol["x"][1]["suspect"] and pol["x"][1]["changes"] == 0
+
+
+def test_polish_all_no_reads_is_noop():
+    assert polish.polish_all({"a": "acgt"}, None) == {"a": ("ACGT", {"rounds": 0, "changes": 0, "per_round": [], "mean_depth": 0.0})}
+
+
+def test_polish_note_warning():
+    w: list = []
+    pl._polish_note(w, SimpleNamespace(id="c1"), {"suspect": True})
+    pl._polish_note(w, SimpleNamespace(id="c2"), {"changes": 3})
+    assert w == ["polish_suspect:c1"]
+
+
+# ------------------------------------------------------------------ A2
+GFA_OK = "S\tu1\t" + "ACGT" * 300 + "\tKC:i:5000\nS\tu2\t" + "GGCA" * 200 + "\tKC:i:2000\n"
+
+
+def _fake_syncasm(monkeypatch, tmp_path, rc, gfa_text, log=""):
+    def fake_run(cmd, **kw):
+        (tmp_path / "w").mkdir(parents=True, exist_ok=True)
+        if gfa_text is not None:
+            (tmp_path / "w" / "sa.utg.gfa").write_text(gfa_text)
+        (tmp_path / "w" / "syncasm.log").write_text(log)
+        return subprocess.CompletedProcess(cmd, rc)
+    monkeypatch.setattr(sd.tools, "run", fake_run)
+    monkeypatch.setattr(sd, "_hit_ids", lambda fa, p, wd, tag: set())
+
+
+P = dict(seed_min_len=500, seed_min_kc_per_bp=1.0, weak_min_len=500, weak_min_kc_per_bp=1.0)
+
+
+def test_syncasm_crash_after_utg_is_used(tmp_path, monkeypatch):
+    _fake_syncasm(monkeypatch, tmp_path, 139, GFA_OK)
+    r = sd._seed_syncasm_on("x.fq", Params(**P), tmp_path / "w")
+    assert r.n_unitigs == 2 and "syncasm_crash_after_utg" in r.warnings and r.evidence["syncasm_exit"] == 139
+
+
+def test_syncasm_crash_without_gfa_falls_back_to_protein(tmp_path, monkeypatch):
+    _fake_syncasm(monkeypatch, tmp_path, 139, None)
+    called = {}
+
+    def fake_protein(reads, p, wd):
+        called["wd"] = str(wd)
+        return sd.SeedResult(status="not_found", mode="protein")
+    monkeypatch.setattr(sd, "seed_protein", fake_protein)
+    monkeypatch.setattr(sd.taxon, "absent_in_db", lambda p: False)
+    r = sd.seed("x.fq", Params(**P, syncasm_max_bases=0), tmp_path / "w")
+    assert r.mode == "protein" and "syncasm_failed_protein_seed_fallback" in r.warnings and "protein_fallback" in called["wd"]
+
+
+def test_syncasm_crash_empty_gfa_and_no_fallback_for_other_errors(tmp_path, monkeypatch):
+    _fake_syncasm(monkeypatch, tmp_path, 1, "")
+    with pytest.raises(sd.tools.ToolError):
+        sd._seed_syncasm_on("x.fq", Params(**P), tmp_path / "w")
+
+
+def test_syncasm_clean_exit_has_no_warning(tmp_path, monkeypatch):
+    _fake_syncasm(monkeypatch, tmp_path, 0, GFA_OK)
+    r = sd._seed_syncasm_on("x.fq", Params(**P), tmp_path / "w")
+    assert not r.warnings and not r.evidence
+
+
+# ------------------------------------------------------------------ A3
+def _faa(tmp_path, lineages):
+    with open(tmp_path / "metasm.faa", "w") as f:
+        for i, lin in enumerate(lineages):
+            f.write(f">NC_{i}.1|cox1|5|{lin}\nMKV\n")
+    from mtasm.qc import geneqc
+    geneqc.load_db_index.cache_clear()
+
+
+def test_absent_in_db(tmp_path, monkeypatch):
+    _faa(tmp_path, ["Metazoa;Arthropoda;Chelicerata", "Metazoa;Annelida;Polychaeta"])
+    monkeypatch.setenv("MTASM_DB", str(tmp_path))
+    assert taxon.absent_in_db(Params(taxon="Psocodea"))
+    assert not taxon.absent_in_db(Params(taxon="annelida"))
+    assert not taxon.absent_in_db(Params())
+    monkeypatch.setenv("MTASM_DB", str(tmp_path / "nodb"))
+    assert not taxon.absent_in_db(Params(taxon="Psocodea"))              # no library FASTA: cannot tell
+
+
+def test_absent_taxon_votes_neutral_and_warns(tmp_path, monkeypatch):
+    _faa(tmp_path, ["Metazoa;Arthropoda;Chelicerata", "Metazoa;Annelida;Polychaeta"])
+    monkeypatch.setenv("MTASM_DB", str(tmp_path))
+    monkeypatch.setattr(taxon, "run_diamond", lambda *a, **k: [["u1", "NC_0.1|cox1|5|Metazoa;Arthropoda;Chelicerata", "100", "1", "300"]])
+    v = taxon.taxon_vote(tmp_path / "x.fa", "Psocodea", Params(taxon="Psocodea"), tmp_path)
+    assert v["u1"].verdict == "neutral"
+    v = taxon.taxon_vote(tmp_path / "x.fa", "Annelida", Params(taxon="Annelida"), tmp_path)
+    assert v["u1"].verdict == "out"                                       # a taxon that IS in the library still votes out
+    monkeypatch.setattr(sd, "seed_syncasm", lambda *a, **k: sd.SeedResult())
+    r = sd.seed("x.fq", Params(taxon="Psocodea"), tmp_path / "w")
+    assert "taxon_absent_in_db" in r.warnings
+
+
+# ------------------------------------------------------------------ A4
+def _unassigned(i, n):
+    c = PathCand(id=f"u{i}", seq="A" * n, length=n)
+    r = Replicon(id=c.id, best=c, role="unassigned_circle")
+    return r
+
+
+def test_tiny_unassigned_circles_dropped():
+    rs = paths.RepliconSet(unassigned=[_unassigned(1, 60), _unassigned(2, 99), _unassigned(3, 100), _unassigned(4, 800)])
+    d = dc.decide(rs, Params(), has_reads=True)
+    assert [r.id for r in d.excluded] == ["u3", "u4"] and d.dropped_tiny == 2
+
+
+# ------------------------------------------------------------------ A5
+@pytest.mark.parametrize("kw,exp", [
+    (dict(p=Params(escalate_depth=0.0)), "escalation_off"),
+    (dict(assembler="flye"), "assembler:flye"),
+    (dict(terminal="not_found"), "terminal:not_found"),
+    (dict(rec=None), "no_recruit"),
+    (dict(lvl=2), "max_steps:2"),
+    (dict(rec={"subsampled": True}), "subsampled"),
+    (dict(info={"frac": 1.0}), "full_input_used"),
+])
+def test_skip_reason(kw, exp):
+    a = dict(p=Params(), info={"frac": 0.1}, rec={"subsampled": False}, terminal=None, assembler="sdbg", lvl=0,
+             run=SimpleNamespace(over_budget=lambda: False))
+    a.update(kw)
+    assert pl._skip_reason(a["p"], a["info"], a["rec"], a["terminal"], a["assembler"], a["lvl"], a["run"]) == exp
