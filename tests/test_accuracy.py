@@ -67,6 +67,12 @@ def test_no_target_truth(tmp_path, truth):
     r = run_score(str(tmp_path / 'b'), '', None, source='none')
     assert r['strict_pass'] is True and r['status_self'] == 'no_output'
 
+def test_absent_in_run_truth(tmp_path):
+    r = run_score(str(tmp_path / 'a'), '', [('f1 circular=yes', rnd(18000, 5))], source='absent_in_run', topo='NA')
+    assert r['strict_pass'] is False and r['S-taxon'] is False and r['truth_tier'] == 0
+    r = run_score(str(tmp_path / 'b'), '', None, source='absent_in_run', topo='NA')
+    assert r['strict_pass'] is True and r['truth_tier'] == 0
+
 def test_circular_flag_must_match_truth(tmp_path, truth):
     r = run_score(str(tmp_path), truth, [('c1 circular=no', truth)])
     assert r['S-topo'] is False and r['strict_pass'] is False

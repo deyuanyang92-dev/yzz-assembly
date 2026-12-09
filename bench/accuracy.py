@@ -9,7 +9,8 @@ Layout per tool: RUNS/<tool>/<run>/final_mt.fa  (fallback: <run>/work/out/*_mt_c
 status_self comes from status.json (run dir or work/out) when present, else 'complete' iff the main record says circular=yes.
 
 truth_table.tsv columns: run species truth_source accession length topology [fasta]
-  truth_source: same_species (tier 1) | read_adjudicated (2) | consensus (3) | himt (4) | none (no target mt: any output is a false positive).
+  truth_source: same_species (tier 1) | read_adjudicated (2) | consensus (3) | himt (4) | none / absent_in_run (no target mt in this run:
+  no output or foreign_only passes, any mt output is a false positive / S-taxon failure).
   fasta (optional): truth sequence, relative to the table directory; default <table dir>/<run>.fa; tier 4 (himt) with no fasta uses the
   himt main sequence of RUNS/himt/<run>.
   topology: circular | linear.
@@ -34,7 +35,8 @@ from mtasm.qc import refcmp   # noqa: E402
 COLS = ('run tool truth_tier status_self circular_self S-id S-cov S-len S-gap S-topo S-order S-genes S-taxon S-clean strict_pass '
         'nt_identity len_delta cpu_s masked_identity ref_cov cand_cov max_unaligned main_seq n_records note').split()
 CRIT = ['S-id', 'S-cov', 'S-len', 'S-gap', 'S-topo', 'S-order', 'S-genes', 'S-taxon', 'S-clean']
-TIER = {'same_species': 1, 'read_adjudicated': 2, 'consensus': 3, 'himt': 4, 'none': 0}
+TIER = {'same_species': 1, 'read_adjudicated': 2, 'consensus': 3, 'himt': 4, 'none': 0, 'absent_in_run': 0}
+NO_TARGET = ('none', 'absent_in_run')
 PARTIAL_MARK = re.compile(r'partial|second|secondary|extra_molecule', re.I)
 NA = 'NA'
 
@@ -205,7 +207,7 @@ def read_truth(path):
 def load_truth_seq(row, runs_dir):
     """(seq or None, topology) from a truth row."""
     src = row.get('truth_source', ''); topo = (row.get('topology') or 'circular').lower()
-    if src == 'none': return None, topo
+    if src in NO_TARGET: return None, topo
     fa = row.get('fasta') or ''
     fa = fa if os.path.isabs(fa) else os.path.join(row['_dir'], fa or row['run'] + '.fa')
     recs = read_records(fa)
@@ -242,7 +244,7 @@ def score(run, tool, tooldir, trow, runs_dir, workdir, annotate=False, annot_fn=
         main_i = max(range(len(recs)), key=lambda i: len(recs[i][2]))   # provisional (no truth): longest
     else: main_i = None
     # no target mt (Ridgeia type)
-    if src == 'none':
+    if src in NO_TARGET:
         if recs:
             row['circular_self'] = circular_flag(recs[main_i][1], src_of[main_i])
             if row['status_self'] == NA: row['status_self'] = 'complete' if row['circular_self'] == 'yes' else 'output'
