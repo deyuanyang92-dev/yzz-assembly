@@ -88,9 +88,9 @@ def test_recruit_short_seed_rule():
 
 def test_normalise_depth():
     ids = {f"r{i}": 10000 for i in range(100)}                         # 1 Mb
-    kept, depth, sub = rc.normalise(ids, 10_000, P)                     # depth 100 > 50 -> ~30
+    kept, depth, sub, ends = rc.normalise(ids, 10_000, P)              # depth 100 > 50 -> ~30
     assert sub and depth == 100 and 20 <= len(kept) * 10000 / 10_000 <= 40
-    kept2, depth2, sub2 = rc.normalise(ids, 40_000, P)                  # depth 25: unchanged
+    kept2, depth2, sub2, ends2 = rc.normalise(ids, 40_000, P)           # depth 25: unchanged
     assert not sub2 and len(kept2) == 100
 
 

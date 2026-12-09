@@ -80,6 +80,10 @@ def _self_overlaps(seq: str, p: Params) -> list:
     L = len(seq)
     out = []
     for sh in _shift_candidates(seq, p):
+        # A shift this small is an alignment-slack artefact (not a biological
+        # monomer); in particular it must not turn (TA)n into a 2-bp circle.
+        if sh < max(2 * p.ident_slack + 1, 100):
+            continue
         ov = L - sh
         if ov < p.hint_min_overlap:
             continue
@@ -290,6 +294,139 @@ def end_pileup(L: int, pafs: list, p: Params) -> dict:
     return res
 
 
+def _lowcx_kmer(s: str, p: Params) -> bool:
+    """The same distinct-3-mer rule used by the masked sDBG, without making
+    the layer-neutral circularity module depend on sdbg internals."""
+    k = p.sync_k
+    if len(s) < k or k < 3:
+        return False
+    x = s[-k:].upper()
+    return len({x[i:i + 3] for i in range(len(x) - 2)}) <= p.lowcx_max_3mers
+
+
+def _consensus_extension(tails: list[str], p: Params) -> tuple[str, dict]:
+    """Column vote over endpoint-outward read tails (F3)."""
+    out, low_run, low_start, min_agree = [], 0, None, 1.0
+    for col in range(max((len(x) for x in tails), default=0)):
+        bases = [x[col].upper() for x in tails if col < len(x) and x[col].upper() in "ACGT"]
+        if len(bases) < 2:
+            break
+        base, n = Counter(bases).most_common(1)[0]
+        agree = n / len(bases)
+        if agree < 0.6:
+            break
+        out.append(base)
+        min_agree = min(min_agree, agree)
+        if _lowcx_kmer("".join(out), p):
+            if not low_run:
+                low_start = len(out) - p.sync_k
+            low_run = max(p.sync_k, low_run + 1) if low_run else p.sync_k
+        else:
+            low_run = 0
+            low_start = None
+        if low_run >= p.terminal_lowcx_run:
+            break
+    seq = "".join(out)
+    spanning = sum(_tail_spans_lowcx(x, p) for x in tails)
+    return seq, {"reads": len(tails), "agreement": round(min_agree if seq else 0.0, 3),
+                 "low_complexity": low_run >= p.terminal_lowcx_run,
+                 "stopped_lowcx": low_run >= p.terminal_lowcx_run, "length": len(seq),
+                 "lowcx_start": low_start, "spanning_reads": spanning}
+
+
+def _tail_spans_lowcx(tail: str, p: Params) -> bool:
+    """A tail spans a terminal repeat when it enters a sufficiently long
+    lowcx run and subsequently reaches an ordinary sync-k window."""
+    run = 0
+    for end in range(p.sync_k, len(tail) + 1):
+        if _lowcx_kmer(tail[:end], p):
+            run = max(p.sync_k, run + 1) if run else p.sync_k
+        else:
+            if run >= p.terminal_lowcx_run:
+                return True
+            run = 0
+    return False
+
+
+def extend_terminals(seq: str, pafs: list, reads, p: Params) -> tuple[str, dict]:
+    """Extend both dead ends of a linear sequence from aligned read overhangs.
+
+    Alignments need only reach the terminal 1 kb; each usable tail overhangs
+    by at least ``clip_min``.  Tails are represented endpoint-outward so the
+    same deterministic column voter handles both orientations and both ends.
+    """
+    rl = dict(_reads_list(reads))
+    L = len(seq)
+    tails = {"left": [], "right": []}
+    for a in pafs or []:
+        raw = rl.get(a.qname)
+        if raw is None:
+            continue
+        q = raw if a.strand == "+" else revcomp(raw)
+        qs, qe = (a.qstart, a.qend) if a.strand == "+" else (a.qlen - a.qend, a.qlen - a.qstart)
+        if a.tstart <= p.terminal_align_window and qs >= p.clip_min:
+            tails["left"].append(q[:qs][::-1])
+        if a.tend >= L - p.terminal_align_window and len(q) - qe >= p.clip_min:
+            tails["right"].append(q[qe:])
+    left, ls = _consensus_extension(tails["left"], p)
+    right, rs = _consensus_extension(tails["right"], p)
+    return left[::-1] + seq + right, {"left": ls, "right": rs}
+
+
+def _motif(s: str) -> str:
+    s = s.upper()
+    for n in range(1, min(12, len(s)) + 1):
+        m = s[:n]
+        if sum(c == m[i % n] for i, c in enumerate(s)) / max(1, len(s)) >= 0.8:
+            return m
+    return ""
+
+
+def _terminal_histogram(L: int, pafs: list, p: Params) -> dict:
+    hist = {"left": Counter(), "right": Counter()}
+    for a in pafs or []:
+        if a.tstart <= p.terminal_align_window:
+            hist["left"][a.tstart - left_overhang(a)] += 1
+        if a.tend >= L - p.terminal_align_window:
+            hist["right"][a.tend + right_overhang(a)] += 1
+    return {k: {str(x): n for x, n in sorted(v.items())} for k, v in hist.items()}
+
+
+def terminal_lowcx_evidence(seq: str, pafs: list, p: Params, extension: dict | None = None) -> dict | None:
+    """F4 evidence for a terminal low-complexity repeat."""
+    run = max(1, p.terminal_lowcx_run)
+    ends = {"left": seq[:run], "right": seq[-run:]}
+    low = {k: _lowcx_kmer(v, p) and is_low_complexity(v, p) for k, v in ends.items()}
+    if extension:
+        for k in low:
+            low[k] = low[k] or bool(extension.get(k, {}).get("low_complexity"))
+    if not any(low.values()):
+        return None
+    coords = {"left": [0, min(run, len(seq))], "right": [max(0, len(seq) - run), len(seq)]}
+    sample = next(ends[k] for k in ("left", "right") if low[k])
+    affected = [k for k in ("left", "right") if low[k]]
+    spanning = sum((extension or {}).get(k, {}).get("spanning_reads", 0) for k in affected)
+    distances = [(extension or {}).get(k, {}).get("lowcx_start") for k in affected]
+    distances = [x for x in distances if x is not None]
+    return {"kind": "terminal_lowcx", "coordinates": coords, "motif": _motif(sample),
+            "terminal_histogram": _terminal_histogram(len(seq), pafs, p), "spanning_reads": spanning,
+            "distance": max(distances, default=0), "ends": affected, "filled": False}
+
+
+def _local_end_depth(L: int, pafs: list, side: str, extent: int = 200) -> float:
+    lo, hi = (0, min(extent, L)) if side == "left" else (max(0, L - extent), L)
+    return sum(max(0, min(hi, a.tend) - max(lo, a.tstart)) for a in pafs) / max(1, hi - lo)
+
+
+def _only_terminal_lowcx(seq: str, side: str, p: Params) -> bool:
+    n = min(p.terminal_lowcx_run, len(seq) // 2)
+    if n < p.sync_k:
+        return False
+    tip = seq[:n] if side == "left" else seq[-n:]
+    inner = seq[n:2 * n] if side == "left" else seq[-2 * n:-n]
+    return _lowcx_kmer(tip, p) and is_low_complexity(tip, p) and not _lowcx_kmer(inner, p)
+
+
 def linear_class(L: int, pafs: list | None, ev: CircEvidence, p: Params, seq: str | None = None) -> tuple:
     """(reason, (pile_left, pile_right)). linear_molecule: both ends pile up, nothing runs past an end, no E1.
     broken: reads at the ends are scattered / run on. linear_or_broken: no reads.
@@ -303,6 +440,8 @@ def linear_class(L: int, pafs: list | None, ev: CircEvidence, p: Params, seq: st
     thr = max(p.end_pileup_min, p.end_pileup_frac * depth)
     e = end_pileup(L, pafs, p)
     pl, pr = e["left"]["pile"], e["right"]["pile"]
-    ok = (pl >= thr and pr >= thr and not ev.graph and
+    tl = max(thr, 0.5 * _local_end_depth(L, pafs, "left")) if seq and _only_terminal_lowcx(seq, "left", p) else thr
+    tr = max(thr, 0.5 * _local_end_depth(L, pafs, "right")) if seq and _only_terminal_lowcx(seq, "right", p) else thr
+    ok = (pl >= tl and pr >= tr and not ev.graph and
           e["left"]["cross"] <= p.end_cross_frac * pl and e["right"]["cross"] <= p.end_cross_frac * pr)
     return ("linear_molecule" if ok else "broken"), (pl, pr)

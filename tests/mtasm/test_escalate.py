@@ -57,7 +57,7 @@ def test_clean_complete_pure_function():
 
 @pytest.mark.parametrize("res,exp,skipped", [
     (PATELLA, None, "clean_complete depth=12.69"),                                                              # Patella type: no escalation
-    (LITTORINA, "core:repeat_unspanned", None),                                                                 # Littorina type: escalate
+    (LITTORINA, "core:broken+repeat_unspanned", None),                                                          # both actionable reasons are traced
     (NO_UNIQUE_START, None, "no_depth_reason:no_unique_start"),                                                 # structural: no escalation
     ({"status": "complete", "reasons": [], "replicons": [_rep(depth=4.0)]}, "core:main_depth<5", None),          # complete at 4x: escalate
     ({"status": "partial", "reasons": ["low_depth"], "replicons": [_rep("partial", "repeat_masked_broken", 9)]},

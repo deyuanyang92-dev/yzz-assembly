@@ -611,12 +611,31 @@ def replicons(cands: list, reads, p: Params | None = None, genes=None, workdir=N
                                                depth=c.depth * x["freq"], source=c.source))
             _verdict(r)
         else:
+            extension = None
+            if pf is not None and rl:
+                extended, extension = circ.extend_terminals(c.seq, pf, rl, p)
+                if extended != c.seq:
+                    c.seq, c.length = extended, len(extended)
+                    # Re-map to the extended linear target: end classification,
+                    # local depth and diagnostics must use its new coordinates.
+                    pf = circ.map_reads({c.id: c.seq}, rl, p, workdir=workdir)[c.id]
+                    c.depth = unique_depth(pf, c.length, False, p)
+                    r.depth = c.depth
             r.circ = circ.circ_evidence(c.seq, None, p)
             r.reason, r.end_pileup = circ.linear_class(c.length, pf, r.circ, p, seq=c.seq)
             if itr_check_on(p) and r.circ.inverted_terminal and rl:   # DESIGN_repeat_span 7: diagnosis only
                 from mtasm.sdbg.bridge import itr_end_span
                 r.circ.itr_span = itr_end_span(c.seq, r.circ.inverted_terminal, rl, p)
             r.reason = linear_reason(r.reason, c.reason)
+            # F4 is diagnostic after linear_class.  In particular it can
+            # never re-label a genuine linear_molecule (F5).
+            if r.reason in ("broken", "linear_or_broken"):
+                low = circ.terminal_lowcx_evidence(c.seq, pf or [], p, extension)
+                piles = dict(zip(("left", "right"), r.end_pileup or (0, 0)))
+                no_pile = low is not None and all(piles[k] == 0 for k in low["ends"])
+                if low is not None and no_pile and low["spanning_reads"] == 0:
+                    r.reason = "repeat_unspanned"
+                    c.repeat_fill.append(low)
             r.verdict = "partial"
         return r
 

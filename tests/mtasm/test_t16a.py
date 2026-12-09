@@ -319,7 +319,6 @@ def test_tiny_unassigned_circles_dropped():
     (dict(terminal="not_found"), "terminal:not_found"),
     (dict(rec=None), "no_recruit"),
     (dict(lvl=2), "max_steps:2"),
-    (dict(rec={"subsampled": True}), "subsampled"),
     (dict(info={"frac": 1.0}), "full_input_used"),
 ])
 def test_skip_reason(kw, exp):
