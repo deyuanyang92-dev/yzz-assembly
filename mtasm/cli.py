@@ -59,6 +59,10 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--assembler", choices=["sdbg", "flye"], default="sdbg")
     r.add_argument("--sample-gb", type=float, default=None,
                    help="target input size in Gb for fixed-seed random sampling (default: Params.max_input_bases = 1 Gb)")
+    r.add_argument("--no-escalate", action="store_true",
+                   help="do not auto-resample at a larger size when the recruited mt depth is too low (pre-P1 behaviour; = --escalate-depth 0)")
+    r.add_argument("--escalate-depth", type=float, default=None,
+                   help="auto-escalation: resample at 4x the size (up to 2 times, cap 8 Gb) when the recruited mt depth is below this (default 25; 0 = off)")
     common(r)
 
     c = sub.add_parser("contigs", help="function B: contigs FASTA/GFA -> mt contigs")
@@ -392,6 +396,10 @@ def main(argv=None) -> int:
         p.sample_backend, p.sample_decomp = args.sample_backend, args.sample_decomp
         if args.sample_gb is not None:
             p.max_input_bases = int(args.sample_gb * 1e9)
+        if args.escalate_depth is not None:
+            p.escalate_depth = args.escalate_depth
+        if args.no_escalate:
+            p.escalate_depth = 0.0
         rc = pipeline.run_reads(args.input, args.outdir, p, resume=args.resume, keep_work=args.keep_work, keep=args.keep,
                                 prefix=args.prefix, assembler=args.assembler, seed_mode=args.seed, annotate=args.annotate,
                                 profile=args.profile, resume_ignore_code=args.resume_ignore_code)

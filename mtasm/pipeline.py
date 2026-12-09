@@ -161,6 +161,10 @@ def cleanup_work(run: Run, level: int = 1) -> dict:
     for f in walk(sm_dir):                                   # sampled reads (never the user's own input)
         if f.is_file() and f.name not in ("info.json", ".done") and f.suffix != ".json":
             cands.append(("sample", f))
+    for d in sorted(root.glob("escalate*")):                 # P1 escalation: PAFs (+ rec.fq at level 0); esc.json kept
+        for f in walk(d):
+            if f.is_file() and (f.suffix == ".paf" or (level == 0 and f.name == "rec.fq")):
+                cands.append((d.name, f))
     for f in walk(sd_dir):                                   # syncasm intermediates; keep seed.json, *.fa, .done
         if f.is_file() and f.name != ".done" and f.suffix not in (".json", ".fa", ".log"):
             cands.append(("seed", f))
@@ -400,6 +404,59 @@ def mitom_required(annotate: str) -> str | None:
     return None
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# P1 auto escalation (docs/PLAN_beat_himt_20261209.md P1): a sampled run that is too shallow resamples at escalate_mult x the size.
+# Level k sample = {reads with u(seed, id) < frac_k}; frac grows with the limit, so level k+1 is a superset of level k (same salt) and
+# the new reads are exactly those with u >= frac_k (never a file prefix). Recruit runs on the new reads only and is merged into the
+# reads recruited before; the core is rerun on the merged set. Trigger (a): recruited depth < escalate_depth before the core;
+# (b): the core gave a non-complete result with repeat_unspanned / low_depth. escalate_depth <= 0 (--no-escalate): off.
+# ---------------------------------------------------------------------------------------------------------------------
+def _next_limit(p: Params, info: dict) -> int:
+    """Input size (bases) of the next escalation level, 0 when escalation is off, the data is already used in full, or the cap is reached."""
+    if p.escalate_depth <= 0 or info.get("frac", 1.0) >= 1.0:
+        return 0
+    cur = int(info["limit"])
+    nxt = min(int(cur * p.escalate_mult), int(p.max_input_bases_cap))
+    return nxt if nxt > cur else 0
+
+
+def _post_core_trigger(res: dict) -> str | None:
+    """Trigger (b): no complete molecule and a depth / repeat-span reason (a complete or complete_with_partial run is never escalated)."""
+    if res.get("status") in ("complete", "complete_with_partial"):
+        return None
+    hit = ({r.get("reason") for r in res.get("replicons", [])} | set(res.get("reasons", []))) & {"repeat_unspanned", "low_depth"}
+    return "core:" + "+".join(sorted(hit)) if hit else None
+
+
+def _escalate(run: Run, n: int, nlim: int, trig: str, inputs: list, info: dict, prev: dict, seed: dict) -> dict:
+    """Stage escalate<n>: resample the inputs at nlim bases (same seed / salt: superset), keep the reads not in the previous sample,
+    recruit from them with the seed bait (+ the round-2 bait when the first recruit used one) and merge with prev's recruited reads.
+    The big temporary files (the superset sample, the new reads) are deleted here. Returns {"escalation", "rec", "sample"}."""
+    p = run.p
+    wd = run.work / f"escalate{n}"
+    t0, c0 = time.time(), _cpu()
+    i2 = smp.sample(inputs, wd, p, max_bases=nlim)
+    src = Path(i2["path"])
+    new_fq = wd / "new.fq"
+    n_new, b_new = rc.write_new_reads(src, new_fq, p.seed, float(info["frac"]))
+    if src.parent.resolve() == wd.resolve():
+        src.unlink()
+    baits = [seed["bait_fa"]]
+    nb = run.work / "recruit" / "next" / "bait.fa"
+    if prev["rounds"] > 1 and nb.exists():
+        baits.append(str(nb))
+    r = rc.recruit_more(new_fq, baits, prev["rec_fq"], prev["round_log"][-1]["bait_bp"], p, wd / "recruit")
+    new_fq.unlink()
+    rec = dict(prev)
+    rec.update(rec_fq=r.rec_fq, n_reads=r.n_reads, bases=r.bases, depth=r.depth, low_depth=r.low_depth, subsampled=r.subsampled,
+               round_log=list(prev["round_log"]) + r.round_log)
+    e = {"level": n, "trigger": trig, "limit_from": int(info["limit"]), "limit_to": nlim, "frac_from": info["frac"], "frac_to": i2["frac"],
+         "new_reads": n_new, "new_bases": b_new, "recruited_new": r.round_log[-1]["new"], "baits": len(baits),
+         "rec_reads_before": prev["n_reads"], "rec_reads_after": r.n_reads, "depth_before": round(prev["depth"], 2),
+         "depth_after": round(r.depth, 2), "wall": round(time.time() - t0, 2), "cpu": round(_cpu() - c0, 2)}
+    return {"escalation": e, "rec": rec, "sample": {k: i2[k] for k in ("est_bases", "exact", "limit", "seed", "salt", "frac")}}
+
+
 def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=False, keep: int = 1, prefix=None, assembler="sdbg", seed_mode="syncasm",
               annotate="auto", profile=False, resume_ignore_code=False) -> int:
     p = p if p is not None else Params()
@@ -524,10 +581,45 @@ def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=F
                 _core_graph(run, g, None, rec_fq, cj, utg_src=fgfa, terminal=None if g.nodes else "not_found")
             run.timed("core", f_core_flye, st)
         else:
-            st = run.stage("core", [rec_fq] if not terminal else [], [cj])
-            if terminal:
-                st.params_hash += "|" + terminal
-            run.timed("core", lambda: _core(run, rec_fq, assembler, cache, cj, terminal), st)
+            esc: list = []
+            run.status["escalation"] = esc
+            lvl = 0
+            while True:
+                trig = None
+                nlim = _next_limit(p, info) if (rec is not None and not terminal and assembler == "sdbg" and lvl < p.escalate_steps
+                                                and not rec.get("subsampled") and not run.over_budget()) else 0
+                ej = run.work / f"escalate{lvl + 1}" / "esc.json"
+                if nlim:                                 # P1: a larger superset sample is available
+                    est = run.stage(f"escalate{lvl + 1}", [rec_fq, seed["bait_fa"]], [ej, run.work / f"escalate{lvl + 1}" / "recruit" / "rec.fq"],
+                                    extra=f"limit={nlim}")
+                    if run.resume and est.done():        # the same escalation was already done by the earlier run: reuse it
+                        trig = "resume"
+                    elif rec["depth"] < p.escalate_depth:
+                        trig = f"depth<{p.escalate_depth:g}"
+                if trig is None:
+                    st = run.stage("core", [rec_fq] if not terminal else [], [cj])
+                    if terminal:
+                        st.params_hash += "|" + terminal
+                    run.timed("core", lambda: _core(run, rec_fq, assembler, cache, cj, terminal), st)
+                    if nlim:
+                        trig = _post_core_trigger(json.loads(cj.read_text()))
+                if trig is None:
+                    break
+                prev = rec
+
+                def f_escalate():
+                    atomic_write(ej, json.dumps(_escalate(run, lvl + 1, nlim, trig, inputs, info, prev, seed)))
+                run.timed(f"escalate{lvl + 1}", f_escalate, est)
+                ejd = json.loads(ej.read_text())
+                esc.append(ejd["escalation"])
+                rec = ejd["rec"]
+                rec_fq, lvl = rec["rec_fq"], lvl + 1
+                info = ejd["sample"]
+                cache.pop("comps", None)                 # the cached sDBG is of the previous (smaller) recruited set
+                ev.update(recruit_reads=rec["n_reads"], recruit_depth=round(rec["depth"], 1))
+                ev.pop("low_depth", None)
+                if rec["low_depth"]:
+                    ev["low_depth"] = True
         res = json.loads(cj.read_text())
         if not profile:
             tools.TRACE = None              # --profile keeps tracing so export (mitom) calls are timed too

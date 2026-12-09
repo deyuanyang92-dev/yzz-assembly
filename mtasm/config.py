@@ -21,6 +21,13 @@ class Params:
     max_depth: float = 50.0
     target_depth: float = 30.0
     min_depth: float = 5.0
+    # P1 auto escalation (PLAN_beat_himt P1): a sampled run (frac < 1) whose recruited mt depth is < escalate_depth before the core, or whose
+    # core result is a partial with repeat_unspanned / low_depth, resamples the SAME fixed-seed hash sample at escalate_mult x the size
+    # (superset of the previous sample), recruits only from the new reads, merges and reruns the core. escalate_depth 0 = off (--no-escalate).
+    escalate_depth: float = 25.0
+    escalate_mult: float = 4.0
+    escalate_steps: int = 2
+    max_input_bases_cap: int = 8_000_000_000
     recruit_rounds: int = 3
     recruit_min_block: int = 1000
     recruit_min_identity: float = 0.9
@@ -284,6 +291,8 @@ STAGE_OWN_FIELDS: dict = {
         # reads/recruit.py
         "map_preset", "recruit_w", "recruit_rounds", "recruit_min_block", "recruit_min_identity", "recruit_cover_frac",
         "recruit_end_slack", "recruit_short_frac", "max_depth", "target_depth", "min_depth",
+        # P1 escalation (pipeline.run_reads, reads/recruit.py recruit_more)
+        "escalate_depth", "escalate_mult", "escalate_steps", "max_input_bases_cap",
         # early-stop check: a closed ring >= screen_min in the sDBG of the recruited reads; else next bait from candidates
         "screen_min",
         # sdbg/graph.py
