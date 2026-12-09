@@ -205,3 +205,23 @@ def test_f5_unsupported_insertion_penalised(tmp_path):
     assert sites["bad"][0]["op"] == "-" or sites["bad"][0]["op"] == "+"
     order = sorted(ms, key=lambda m: arb.rank_key(m, q), reverse=True)
     assert order[-1].id == "bad"
+
+
+# ------------------------------------------------------------------------------------------------ LC3b (low-depth consistency)
+def test_lc3b_end_overhang_reads_consistent_only_in_low_depth_mode(tmp_path, monkeypatch):
+    """A read running off the end of a linear (partial) candidate is not a misjoin: counted consistent when end_ok."""
+    L = 13000
+    pafs = [_paf(qname="in", qlen=8000, qstart=0, qend=8000, tlen=L, tstart=2000, tend=10000),        # contained
+            _paf(qname="left", qlen=9000, qstart=4000, qend=9000, tlen=L, tstart=0, tend=5000),        # runs off left end
+            _paf(qname="right", qlen=9000, qstart=0, qend=5000, tlen=L, tstart=8000, tend=13000),      # runs off right end
+            _paf(qname="mid", qlen=9000, qstart=0, qend=4000, tlen=L, tstart=4000, tend=8000)]         # clipped inside
+    monkeypatch.setattr(arb.pl, "polish", lambda seq, *_a, **_k: (seq, {}))
+    monkeypatch.setattr(arb.circ, "_reads_list", lambda r: [])
+    monkeypatch.setattr(arb.circ, "map_reads", lambda refs, *_a, **_k: {"c": pafs})
+    monkeypatch.setattr(arb.pl, "vote_edits_cov", lambda *_a, **_k: ([],))
+    monkeypatch.setattr(arb, "_read_indels", lambda pf: [])
+    c = PathCand(id="x", source="flyem", seq="A" * L, length=L, kind="linear")
+    m0 = arb.evaluate(c, [], P, tmp_path / "a")
+    m1 = arb.evaluate(c, [], P, tmp_path / "b", end_ok=True)
+    assert m0.consist == pytest.approx(0.25) and "inconsistent" in arb.veto(m0, P)
+    assert m1.consist == pytest.approx(0.75)            # the interior clip still counts against the candidate

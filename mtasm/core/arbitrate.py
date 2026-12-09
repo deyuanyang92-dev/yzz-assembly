@@ -132,8 +132,11 @@ def _close(c: PathCand, reads, p: Params, wd: Path) -> PathCand:
     return c
 
 
-def evaluate(c: PathCand, raw_reads, p: Params, wd) -> Metric:
-    """Polish and map one candidate independently (never competitive mapping)."""
+def evaluate(c: PathCand, raw_reads, p: Params, wd, end_ok: bool = False) -> Metric:
+    """Polish and map one candidate independently (never competitive mapping).
+
+    end_ok (low-depth mode): for a non-circular candidate a read whose alignment reaches a contig end (within
+    recruit_end_slack) counts as consistent: it runs off the end of a partial molecule, which is no sign of a misjoin."""
     wd = Path(wd)
     wd.mkdir(parents=True, exist_ok=True)
     seq, _ = pl.polish(c.seq, raw_reads, p, wd)
@@ -148,7 +151,8 @@ def evaluate(c: PathCand, raw_reads, p: Params, wd) -> Metric:
         paths._add_span(diff, a.tstart, a.tend, L)
     cov = np.cumsum(diff[:L])
     wins = cov[:(L // 100) * 100].reshape(-1, 100).min(axis=1) if L >= 100 else cov
-    full = sum(a.qcov >= .95 for a in pf)
+    slack = p.recruit_end_slack
+    full = sum(a.qcov >= .95 or (end_ok and not circular and (a.tstart < slack or a.tlen - a.tend < slack)) for a in pf)
     edits = pl.vote_edits_cov(seq, pf, p)[0]
     m = Metric(id=c.id, source=c.source, length=L, circular=circular, kind=c.kind,
                span=js["span"], clipped=js["clipped"], zero_win=int((wins == 0).sum()),
@@ -403,7 +407,8 @@ def arbitrate(cands: list, rec_fq, seed_info, p: Params, wd, low_depth: bool = F
     if sources == {"sdbg"}:
         return cands, [{"legacy_sdbg_only": True, "arb_source_missing": missing}]
     closed = [_close(c, rec_fq, p, wd / f"close_{i}") for i, c in enumerate(gathered)]
-    metrics = [evaluate(c, rec_fq, p, wd / f"eval_{i}") for i, c in enumerate(closed)]
+    eargs = {"end_ok": True} if low_depth else {}             # keyword only when set (tests stub evaluate positionally)
+    metrics = [evaluate(c, rec_fq, p, wd / f"eval_{i}", **eargs) for i, c in enumerate(closed)]
     _genes(metrics, p, wd)
     for m in metrics:
         m.veto = veto(m, p)
