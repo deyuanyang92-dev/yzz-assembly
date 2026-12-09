@@ -11,8 +11,18 @@ from mtasm.core import decide as dc, paths, polish, taxon
 from mtasm.model import PathCand, Replicon, TaxonVote
 from mtasm import pipeline as pl
 from mtasm.reads import seed as sd
+from mtasm.io.gfa import parse_gfa_unitigs
 
 HAS_MM = shutil.which("minimap2") is not None
+
+
+@pytest.fixture(autouse=True)
+def _no_ncbi_taxonomy(monkeypatch, tmp_path):
+    """R4: climbing an absent taxon reads the NCBI taxonomy sqlite; the tests that need it set their own."""
+    monkeypatch.setenv("MTASM_TAXA_DB", str(tmp_path / "no_such_taxa.sqlite"))
+    taxon._resolve.cache_clear()
+    yield
+    taxon._resolve.cache_clear()
 
 
 # ------------------------------------------------------------------ A1
@@ -71,14 +81,77 @@ def test_polish_all_fixes_errors_with_own_reads(tmp_path):
     assert pol["x"][0] == truth and pol["x"][1]["changes"] == 1
 
 
+def _mut(rnd, s, n):
+    s = list(s)
+    for i in rnd.sample(range(len(s)), n):
+        s[i] = {"A": "C", "C": "G", "G": "T", "T": "A"}[s[i]]
+    return "".join(s)
+
+
 @pytest.mark.skipif(not HAS_MM, reason="minimap2")
-def test_polish_all_guard_rejects_big_change(tmp_path):
+@pytest.mark.parametrize("nerr", [40, 100, 250])
+def test_polish_all_reviewer_simulation(tmp_path, nerr):
+    """16 kb random circle, 200 x 8 kb reads at 0.2 % error, draft with nerr injected errors: the guard must not reject a legit polish and
+    the residual errors must be <= those of the single-replicon polish (expected 0)."""
+    rnd = random.Random(1)
+    L = 16000
+    truth = _rand(rnd, L)
+    rd = [_mut(rnd, (truth * 2)[st:st + 8000], 16) for st in (rnd.randrange(L) for _ in range(200))]
+    d = _mut(rnd, truth, nerr)
+    p = Params(threads=8)
+    err = lambda a: sum(x != y for x, y in zip(a, truth)) if len(a) == len(truth) else 10 ** 6
+    old, _ = polish.polish(d, rd, p, tmp_path)
+    new, st = polish.polish_all({"0": d}, rd, p, tmp_path)["0"]
+    assert not st.get("suspect")
+    assert err(new) <= err(old)
+    assert err(new) == 0
+
+
+@pytest.mark.skipif(not HAS_MM, reason="minimap2")
+def test_polish_guard_rejects_round_that_hurts(tmp_path, monkeypatch):
     rnd = random.Random(9)
     truth = _rand(rnd, 5000)
-    asm = _diverge(rnd, truth, 0.008)                             # 0.8 % wrong (reads still pass the 1 % filter): rewriting it is > 0.5 % of the length
     _fq(tmp_path / "r.fq", _reads(rnd, truth, 60))
-    pol = polish.polish_all({"x": asm}, str(tmp_path / "r.fq"), Params(threads=4), tmp_path)
-    assert pol["x"][0] == asm.upper() and pol["x"][1]["suspect"] and pol["x"][1]["changes"] == 0
+    bad = lambda seq, pafs, p: (_mut(random.Random(3), seq, 50), {"sub": 50, "del": 0, "ins": 0, "changes": 50, "mean_depth": 10.0})
+    monkeypatch.setattr(polish, "_vote_round", bad)
+    pol = polish.polish_all({"x": truth}, str(tmp_path / "r.fq"), Params(threads=4), tmp_path)
+    assert pol["x"][0] == truth and pol["x"][1]["suspect"] and pol["x"][1]["suspect_rounds"] == [1] and pol["x"][1]["changes"] == 0
+    seq, st = polish.polish(truth, str(tmp_path / "r.fq"), Params(threads=4), tmp_path)           # polish_compete=False path: same guard
+    assert seq == truth and st["suspect"]
+
+
+@pytest.mark.skipif(not HAS_MM, reason="minimap2")
+def test_polish_all_no_reads_warning(tmp_path):
+    rnd = random.Random(2)
+    a, b = _rand(rnd, 4000), _rand(rnd, 4000)
+    _fq(tmp_path / "r.fq", _reads(rnd, a, 40))
+    pol = polish.polish_all({"a": a, "b": b}, str(tmp_path / "r.fq"), Params(threads=4), tmp_path)
+    assert pol["b"][1].get("no_reads") and pol["b"][0] == b
+    w: list = []
+    pl._polish_note(w, SimpleNamespace(id="b"), pol["b"][1])
+    assert w == ["polish_no_reads:b"]
+
+
+@pytest.mark.skipif(not HAS_MM, reason="minimap2")
+def test_polish_foreign_reads_discarded_and_tie_priority(tmp_path):
+    rnd = random.Random(4)
+    a = _rand(rnd, 4000)
+    f = _diverge(rnd, a, 0.1)
+    _fq(tmp_path / "r.fq", _reads(rnd, a, 40, tag="a") + _reads(rnd, f, 40, tag="f"))
+    al = polish.assign_reads({"a": a * 2, "f": f * 2}, str(tmp_path / "r.fq"), Params(threads=4), tmp_path)
+    assert {x.qname[0] for x in al["a"]} == {"a"} and {x.qname[0] for x in al["f"]} == {"f"}
+    pol = polish.polish_all({"a": a}, str(tmp_path / "r.fq"), Params(threads=4), tmp_path, extra={"f": f})
+    assert pol["a"][0] == a
+    ident = {"c": a, "p": a}                                      # identical references tie: priority decides
+    al = polish.assign_reads({k: v * 2 for k, v in ident.items()}, str(tmp_path / "r.fq"), Params(threads=4), tmp_path, prio={"c": 0, "p": 2})
+    assert al["p"] == [] and al["c"]
+
+
+def test_outlier_filter():
+    mk = lambda nm: SimpleNamespace(tags={"NM": nm}, alen=1000, nmatch=1000 - nm, identity=1 - nm / 1000)
+    al = [mk(2) for _ in range(20)] + [mk(60)]
+    out = polish._outlier_filter(al, Params())
+    assert len(out) == 20 and all(a.tags["NM"] == 2 for a in out)
 
 
 def test_polish_all_no_reads_is_noop():
@@ -87,9 +160,9 @@ def test_polish_all_no_reads_is_noop():
 
 def test_polish_note_warning():
     w: list = []
-    pl._polish_note(w, SimpleNamespace(id="c1"), {"suspect": True})
+    pl._polish_note(w, SimpleNamespace(id="c1"), {"suspect": True, "suspect_rounds": [2]})
     pl._polish_note(w, SimpleNamespace(id="c2"), {"changes": 3})
-    assert w == ["polish_suspect:c1"]
+    assert w == ["polish_suspect:c1:round2"]
 
 
 # ------------------------------------------------------------------ A2
@@ -127,6 +200,27 @@ def test_syncasm_crash_without_gfa_falls_back_to_protein(tmp_path, monkeypatch):
     monkeypatch.setattr(sd.taxon, "absent_in_db", lambda p: False)
     r = sd.seed("x.fq", Params(**P, syncasm_max_bases=0), tmp_path / "w")
     assert r.mode == "protein" and "syncasm_failed_protein_seed_fallback" in r.warnings and "protein_fallback" in called["wd"]
+
+
+def test_syncasm_truncated_gfa_raises(tmp_path, monkeypatch):
+    _fake_syncasm(monkeypatch, tmp_path, 139, GFA_OK.rstrip("\n"))
+    with pytest.raises(sd.tools.ToolError):
+        sd._seed_syncasm_on("x.fq", Params(**P), tmp_path / "w")
+    f = tmp_path / "t.gfa"
+    f.write_text(GFA_OK.rstrip("\n"))
+    with pytest.raises(ValueError):
+        parse_gfa_unitigs(f)
+    f.write_text(GFA_OK)
+    assert len(parse_gfa_unitigs(f)) == 2
+
+
+def test_syncasm_killed_by_signal_is_resource_limit(tmp_path, monkeypatch):
+    _fake_syncasm(monkeypatch, tmp_path, -9, GFA_OK)
+    with pytest.raises(sd.tools.ToolError, match="resource_limit.*9"):
+        sd._seed_syncasm_on("x.fq", Params(**P), tmp_path / "w")
+    monkeypatch.setattr(sd, "seed_protein", lambda *a, **k: pytest.fail("no protein fallback on a signal"))
+    with pytest.raises(sd.tools.ToolError, match="resource_limit"):
+        sd.seed("x.fq", Params(**P, syncasm_max_bases=0), tmp_path / "w")
 
 
 def test_syncasm_crash_empty_gfa_and_no_fallback_for_other_errors(tmp_path, monkeypatch):
@@ -171,6 +265,38 @@ def test_absent_taxon_votes_neutral_and_warns(tmp_path, monkeypatch):
     monkeypatch.setattr(sd, "seed_syncasm", lambda *a, **k: sd.SeedResult())
     r = sd.seed("x.fq", Params(taxon="Psocodea"), tmp_path / "w")
     assert "taxon_absent_in_db" in r.warnings
+
+
+def test_absent_taxon_climbs_to_library_ancestor(tmp_path, monkeypatch):
+    _faa(tmp_path, ["Metazoa;Arthropoda;Chelicerata", "Metazoa;Annelida;Polychaeta"])
+    monkeypatch.setenv("MTASM_DB", str(tmp_path))
+    taxon._resolve.cache_clear()
+    monkeypatch.setattr(taxon, "_ancestors", lambda t: ["Paraneoptera", "Insecta", "Arthropoda", "Metazoa"] if t == "Psocodea" else [])
+    assert taxon.resolve_taxon(Params(taxon="Psocodea")) == ("resolved", "Arthropoda")
+    assert not taxon.absent_in_db(Params(taxon="Psocodea"))
+    assert taxon.taxon_warnings(Params(taxon="Psocodea")) == ["taxon_resolved_to:Arthropoda"]
+    assert taxon.resolve_taxon(Params(taxon="Annelida"))[0] == "present"
+    assert taxon.resolve_taxon(Params(taxon="Nonexistus")) == ("absent", "Nonexistus")
+    assert taxon.taxon_warnings(Params(taxon="Nonexistus")) == ["taxon_absent_in_db"]
+    monkeypatch.setattr(taxon, "run_diamond", lambda *a, **k: [["u1", "NC_0.1|cox1|5|Metazoa;Arthropoda;Chelicerata", "100", "1", "300"]])
+    assert taxon.taxon_vote(tmp_path / "x.fa", "Psocodea", Params(taxon="Psocodea"), tmp_path)["u1"].verdict == "in"     # votes as Arthropoda
+    monkeypatch.setattr(sd, "seed_syncasm", lambda *a, **k: sd.SeedResult())
+    assert "taxon_resolved_to:Arthropoda" in sd.seed("x.fq", Params(taxon="Psocodea"), tmp_path / "w").warnings
+    taxon._resolve.cache_clear()
+
+
+def test_ancestors_from_ete_sqlite(tmp_path, monkeypatch):
+    import sqlite3
+    db = tmp_path / "t.sqlite"
+    c = sqlite3.connect(db)
+    c.execute("CREATE TABLE species (taxid INT PRIMARY KEY, parent INT, spname VARCHAR(50) COLLATE NOCASE, common VARCHAR(50), rank VARCHAR(50), track TEXT)")
+    c.execute("CREATE TABLE synonym (taxid INT, spname VARCHAR(50) COLLATE NOCASE, PRIMARY KEY (spname, taxid))")
+    c.executemany("INSERT INTO species VALUES (?,?,?,?,?,?)", [(3, 2, "Psocodea", "", "o", "3,2,1"), (2, 1, "Insecta", "", "c", "2,1"), (1, 0, "root", "", "r", "1")])
+    c.commit()
+    c.close()
+    monkeypatch.setenv("MTASM_TAXA_DB", str(db))
+    assert taxon._ancestors("psocodea") == ["Insecta", "root"]
+    assert taxon._ancestors("nothing") == []
 
 
 # ------------------------------------------------------------------ A4

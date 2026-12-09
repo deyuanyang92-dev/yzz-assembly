@@ -12,10 +12,10 @@ from mtasm.core import circ, foreign
 from mtasm.core.paths import RepliconSet
 from mtasm.model import BRIDGE_REASONS   # low-complexity repeat (desert) not closed: repeat_unspanned | repeat_masked_broken
 
+TINY_CIRCLE_MIN = 100      # A4 (T16a): unassigned gene-less rings shorter than this are assembly specks, dropped
 TERMINAL = ("foreign_only", "numt_only", "not_found", "resource_limit", "error")
 # partial3 A: thread failure reasons an unresolved_part may carry (walks.resolve_walks, sdbg/thread.thread_sdbg) when
 # Params.unres_reason_passthrough is on; kept as they are instead of being folded into linear_or_broken.
-TINY_CIRCLE_MIN = 100
 THREAD_REASONS = ("no_unique_start", "dead_end", "no_pair", "walk_cap", "hairpin", "multi_cycle", "unspellable")
 KIND = {"complete": "circles", "complete_with_partial": "circles+genes", "partial": "genes"}
 

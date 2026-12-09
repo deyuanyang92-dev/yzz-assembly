@@ -2,7 +2,8 @@
 Reads are mapped (minimap2 map-hifi, --cs) to the circle extended by a pad copy; per position a base vote, a deletion vote and a
 vote for the inserted sequence before the position. A change is made only with coverage >= polish_min_cov and fraction >= polish_min_frac
 (>= polish_homopolymer_frac for an indel inside a homopolymer run, where HiFi/ONT errors concentrate). At most polish_rounds rounds;
-stop early when a round makes 0 changes. Thresholds: config.Params.polish_*.
+stop early when a round makes 0 changes. Each round is accepted only when the voting reads agree better with the new sequence (evidence
+guard, T16a R2). Thresholds: config.Params.polish_*.
 """
 from __future__ import annotations
 from collections import Counter, defaultdict
@@ -113,14 +114,9 @@ def vote_edits(seq: str, pafs, p: Params) -> list:
     return vote_edits_cov(seq, pafs, p)[0]
 
 
-def _round(seq: str, reads, p: Params, workdir=None, pafs=None) -> tuple:
-    """One voting round. Returns (new_seq, stats dict). pafs: the alignments to vote with (polish_all passes the reads assigned to this
-    replicon); None = map all reads to seq alone (single-replicon behaviour)."""
+def _vote_round(seq: str, pafs, p: Params) -> tuple:
+    """Apply the majority-vote edits of pafs (alignments to seq extended by a pad copy) to seq. Returns (new_seq, stats dict)."""
     L = len(seq)
-    if pafs is None:
-        rl = circ._reads_list(reads)
-        pad = circ.pad_for(rl, p)
-        pafs = circ.map_reads({"ref": circ.ext_seq(seq, pad)}, reads, p, workdir=workdir)["ref"]
     edits, cov = vote_edits_cov(seq, pafs, p)
     nsub = sum(e.kind == "sub" for e in edits)
     ndel = sum(e.kind == "del" for e in edits)
@@ -142,82 +138,184 @@ def _round(seq: str, reads, p: Params, workdir=None, pafs=None) -> tuple:
     return "".join(out), st
 
 
+def _round(seq: str, reads, p: Params, workdir=None, pafs=None) -> tuple:
+    """One voting round. Returns (new_seq, stats dict). pafs: the alignments to vote with (polish_all passes the reads assigned to this
+    replicon); None = map all reads to seq alone (single-replicon behaviour)."""
+    if pafs is None:
+        rl = circ._reads_list(reads)
+        pad = circ.pad_for(rl, p)
+        pafs = circ.map_reads({"ref": circ.ext_seq(seq, pad)}, reads, p, workdir=workdir)["ref"]
+    return _vote_round(seq, pafs, p)
+
+
 def _divergence(a) -> float:
-    """Per-base divergence of one alignment: minimap2 de tag (gap-compressed), else NM / alignment block length."""
-    if "de" in a.tags:
-        return float(a.tags["de"])
+    """Per-base divergence of one alignment: NM / alignment block length; else minimap2 de tag, else 1 - identity."""
     if "NM" in a.tags and a.alen:
         return float(a.tags["NM"]) / a.alen
+    if "de" in a.tags:
+        return float(a.tags["de"])
     return 1.0 - a.identity
 
 
-def assign_reads(refs: dict, reads, p: Params, workdir=None) -> dict:
-    """A1 (T16a): competitive read assignment. refs: id -> reference (callers pass circ.ext_seq). All reads are mapped to ALL references in one
-    minimap2 run; each read goes to the one target holding most of its matched bases (primary alignments only; all its alignments on that
-    target are kept) and is dropped when its divergence exceeds 1 - p.polish_min_ident. Returns {id: [Paf]}."""
-    allp = circ.map_reads(refs, reads, p, workdir=workdir)
-    best: dict = {}                                    # qname -> (matched bases, target)
-    tot: dict = defaultdict(lambda: defaultdict(int))
+def _agreement(pafs) -> float:
+    """Weighted mean read-to-sequence agreement: 1 - sum(NM) / sum(block length) over the alignments (1.0 when empty)."""
+    n = sum(a.alen for a in pafs)
+    if n <= 0:
+        return 1.0
+    return 1.0 - sum(a.tags["NM"] if "NM" in a.tags else a.alen - a.nmatch for a in pafs) / n
+
+
+def _outlier_filter(pafs: list, p: Params) -> list:
+    """R1: drop the alignments whose divergence exceeds median + max(polish_outlier_floor, polish_outlier_mad * MAD) of the divergences
+    of the reads assigned to one replicon (NUMT / foreign / other-haplotype reads sit far above the bulk). Adaptive: no fixed identity."""
+    if len(pafs) < 3:
+        return list(pafs)
+    d = np.array([_divergence(a) for a in pafs])
+    m = float(np.median(d))
+    mad = float(np.median(np.abs(d - m)))
+    cut = m + max(p.polish_outlier_floor, p.polish_outlier_mad * mad)
+    return [a for a, x in zip(pafs, d) if x <= cut]
+
+
+def _guard_ok(old_pafs: list, new_seq: str, reads_l: list, pad: int, p: Params, workdir=None) -> bool:
+    """R2 evidence guard: map the reads of old_pafs to new_seq; the round is kept only when the weighted agreement is >= that of the old
+    sequence (the alignments the votes were taken from)."""
+    names = {a.qname for a in old_pafs}
+    sub = [(n, s) for n, s in reads_l if n in names]
+    if not sub:
+        return True
+    new = circ.map_reads({"ref": circ.ext_seq(new_seq, pad)}, sub, p, workdir=workdir)["ref"]
+    return _agreement(new) >= _agreement(old_pafs)
+
+
+PRIO_CIRCLE, PRIO_LINEAR, PRIO_PARTIAL, PRIO_FOREIGN = 0, 1, 2, 3
+TIE_FRAC = 0.01
+
+
+def assign_reads(refs: dict, reads, p: Params, workdir=None, prio: dict | None = None) -> dict:
+    """A1 / R1 (T16a): competitive read assignment. refs: id -> reference (callers pass circ.ext_seq; every competitor: circles, linear, partial,
+    foreign / excluded). All reads are mapped to ALL references in one minimap2 run; each read goes to the reference holding most of its
+    matched bases (primary alignments; all its alignments there are kept). When several references are within TIE_FRAC (1 %) of the best
+    nmatch the read goes to the highest priority class (prio: id -> PRIO_*; default all equal, then the larger nmatch). Alignments are not
+    filtered here (see _outlier_filter). Returns {id: [Paf]} for every id."""
+    allp = circ.map_reads(refs, reads, p, workdir=workdir, secondary=True)
+    prio = prio or {}
+    prim: dict = defaultdict(lambda: defaultdict(int))        # qname -> tid -> sum nmatch of its primary alignments
+    sec: dict = defaultdict(lambda: defaultdict(int))         # qname -> tid -> best secondary nmatch (a reference that lost the primary)
     for tid, lst in allp.items():
         for a in lst:
-            tot[a.qname][tid] += a.nmatch
+            if a.tags.get("tp", "P") == "P":
+                prim[a.qname][tid] += a.nmatch
+            else:
+                sec[a.qname][tid] = max(sec[a.qname][tid], a.nmatch)
+    tot: dict = {}
+    for q in set(prim) | set(sec):
+        d = dict(sec.get(q, {}))
+        d.update(prim.get(q, {}))
+        tot[q] = d
+    best: dict = {}
     for q, d in tot.items():
-        best[q] = max(d.items(), key=lambda kv: (kv[1], kv[0]))[0]
-    maxdiv = 1.0 - p.polish_min_ident
+        top = max(d.values())
+        cand = [(prio.get(t, PRIO_CIRCLE), -v, t) for t, v in d.items() if v >= top * (1.0 - TIE_FRAC)]
+        best[q] = min(cand)[2]
     out: dict = {k: [] for k in refs}
+    sbest: dict = {}                                          # (qname, tid) -> best secondary alignment, used when tid holds no primary of the read
     for tid, lst in allp.items():
         for a in lst:
-            if best.get(a.qname) == tid and _divergence(a) <= maxdiv:
+            if best.get(a.qname) != tid:
+                continue
+            if a.tags.get("tp", "P") == "P":
                 out[tid].append(a)
+            elif (a.qname, tid) not in sbest or a.nmatch > sbest[(a.qname, tid)].nmatch:
+                sbest[(a.qname, tid)] = a
+    for (q, tid), a in sbest.items():
+        if q not in prim or tid not in prim[q]:
+            out[tid].append(a)
     return out
 
 
-def polish_all(seqs: dict, reads, p: Params | None = None, workdir=None) -> dict:
-    """A1 (T16a): polish every replicon with the reads assigned to it by competitive mapping (assign_reads), so a read of a diverged
-    homologous replicon (other haplotype, NUMT, DUI second genome) never votes its bases into this one. seqs: id -> sequence. Returns
-    id -> (polished_seq, stats). Guard: when the edits of a replicon exceed polish_max_change_frac * length the polish is rejected, the
-    original sequence is kept and stats["suspect"] is True. reads None -> no-op."""
+def _no_reads(pafs: list, L: int, p: Params) -> bool:
+    return not pafs or sum(a.tend - a.tstart for a in pafs) / max(1, L) < p.polish_min_cov
+
+
+def polish_all(seqs: dict, reads, p: Params | None = None, workdir=None, extra: dict | None = None, prio: dict | None = None) -> dict:
+    """A1 / R1-R2 (T16a): polish every replicon with the reads assigned to it by competitive mapping (assign_reads) against ALL replicons
+    (seqs) plus the competitor-only sequences in extra (id -> seq: mt_partial / foreign / excluded rings; reads assigned to an id in
+    extra are discarded, never used to polish). A read of a diverged homologous replicon (other haplotype, NUMT, DUI second genome)
+    therefore never votes its bases into this one. prio: id -> PRIO_* tie-break class (default: seqs ids PRIO_CIRCLE, extra ids
+    PRIO_FOREIGN). Assigned alignments are outlier-filtered (_outlier_filter). Evidence guard: a round is accepted only when the assigned
+    reads agree with the new sequence at least as well as with the old (_guard_ok); otherwise that round is rejected (earlier accepted rounds
+    stay): stats["suspect"], stats["suspect_rounds"]. No reads or depth < polish_min_cov: stats["no_reads"], sequence kept. seqs: id -> seq.
+    Returns id -> (polished_seq, stats). reads None -> no-op."""
     p = p or Params()
     cur = {k: v.upper() for k, v in seqs.items()}
-    orig = dict(cur)
     stats = {k: {"rounds": 0, "changes": 0, "per_round": [], "mean_depth": 0.0} for k in cur}
-    if reads is None or not cur or not p.polish_compete:
-        return {k: polish(v, reads, p, workdir) if reads is not None and v else (v, stats[k]) for k, v in cur.items()}
+    if reads is None or not cur:
+        return {k: (v, stats[k]) for k, v in cur.items()}
+    if not p.polish_compete:
+        return {k: polish(v, reads, p, workdir) if v else (v, stats[k]) for k, v in cur.items()}
     rl = circ._reads_list(reads)
     pad = circ.pad_for(rl, p)
+    extra = {k: v.upper() for k, v in (extra or {}).items() if v and k not in cur}
+    pr = {k: PRIO_CIRCLE for k in cur}
+    pr.update({k: PRIO_FOREIGN for k in extra})
+    pr.update(prio or {})
     active = {k for k, v in cur.items() if v}
-    for _ in range(p.polish_rounds):
+    for rnd in range(1, p.polish_rounds + 1):
         if not active:
             break
-        pafs = assign_reads({k: circ.ext_seq(v, pad) for k, v in cur.items() if v}, reads, p, workdir)
+        refs = {k: circ.ext_seq(v, pad) for k, v in cur.items() if v}
+        refs.update({k: circ.ext_seq(v, pad) for k, v in extra.items()})
+        allp = assign_reads(refs, rl, p, workdir, pr)
         for k in sorted(active):
-            new, st = _round(cur[k], reads, p, workdir, pafs=pafs[k])
+            pafs = _outlier_filter(allp[k], p)
             s = stats[k]
+            if _no_reads(pafs, len(cur[k]), p):
+                s["no_reads"] = True
+                active.discard(k)
+                continue
+            new, st = _vote_round(cur[k], pafs, p)
+            if st["changes"] == 0:
+                s["rounds"] += 1
+                s["per_round"].append(st)
+                s["mean_depth"] = st["mean_depth"]
+                active.discard(k)
+                continue
+            if not _guard_ok(pafs, new, rl, pad, p, workdir):
+                s["suspect"] = True
+                s.setdefault("suspect_rounds", []).append(rnd)
+                s["rejected_changes"] = s.get("rejected_changes", 0) + st["changes"]
+                active.discard(k)
+                continue
             s["rounds"] += 1
             s["per_round"].append(st)
             s["mean_depth"] = st["mean_depth"]
             s["changes"] += st["changes"]
             cur[k] = new
-            if st["changes"] == 0:
-                active.discard(k)
-    for k in cur:
-        if stats[k]["changes"] > p.polish_max_change_frac * max(1, len(orig[k])):
-            stats[k]["suspect"] = True
-            stats[k]["rejected_changes"] = stats[k]["changes"]
-            stats[k]["changes"] = 0
-            cur[k] = orig[k]
     return {k: (cur[k], stats[k]) for k in cur}
 
 
 def polish(seq: str, reads, p: Params | None = None, workdir=None) -> tuple:
-    """(polished_seq, stats). stats: rounds, changes (total), per-round list, mean_depth. reads: path | list[str] | None (no-op)."""
+    """(polished_seq, stats). stats: rounds, changes (total), per-round list, mean_depth. reads: path | list[str] | None (no-op).
+    Single replicon, every read votes (polish_compete=False path); same evidence guard as polish_all (a rejected round: stats suspect /
+    suspect_rounds, polishing stops); no reads / depth < polish_min_cov: stats no_reads."""
     p = p or Params()
     seq = seq.upper()
     stats = {"rounds": 0, "changes": 0, "per_round": [], "mean_depth": 0.0}
     if reads is None or not seq:
         return seq, stats
-    for _ in range(p.polish_rounds):
-        new, st = _round(seq, reads, p, workdir)
+    rl = circ._reads_list(reads)
+    pad = circ.pad_for(rl, p)
+    for rnd in range(1, p.polish_rounds + 1):
+        pafs = circ.map_reads({"ref": circ.ext_seq(seq, pad)}, rl, p, workdir=workdir)["ref"]
+        if _no_reads(pafs, len(seq), p):
+            stats["no_reads"] = True
+            break
+        new, st = _vote_round(seq, pafs, p)
+        if st["changes"] and not _guard_ok(pafs, new, rl, pad, p, workdir):
+            stats["suspect"] = True
+            stats.setdefault("suspect_rounds", []).append(rnd)
+            break
         stats["rounds"] += 1
         stats["per_round"].append(st)
         stats["mean_depth"] = st["mean_depth"]

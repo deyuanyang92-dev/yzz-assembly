@@ -204,6 +204,12 @@ def write_gfa(graph: AsmGraph, path, seqs: dict | None = None, paths: list | Non
 def parse_gfa_unitigs(gfa) -> list:
     """[(name, seq, kc)] from S lines (KC:i: tag; 0 when absent)."""
     out = []
+    with open(gfa, "rb") as fb:                      # a file cut mid-line (killed writer) must not parse as a shorter graph
+        fb.seek(0, 2)
+        if fb.tell() > 0:
+            fb.seek(-1, 2)
+            if fb.read(1) != b"\n":
+                raise ValueError(f"truncated GFA (no trailing newline): {gfa}")
     with open(gfa) as f:
         for l in f:
             if l[0] != "S":

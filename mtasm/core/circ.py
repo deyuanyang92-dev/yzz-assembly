@@ -156,7 +156,7 @@ def _reads_list(reads) -> list:
         return [(r.name, r.seq) for r in read_fastx(reads)]
     out = []
     for i, r in enumerate(reads):
-        out.append((f"r{i}", r) if isinstance(r, str) else (r.name, r.seq))
+        out.append((f"r{i}", r) if isinstance(r, str) else (r.name, r.seq) if hasattr(r, "name") else tuple(r))
     return out
 
 
@@ -169,9 +169,10 @@ def pad_for(reads_l: list, p: Params) -> int:
     return max(p.rotate_pad, max((len(s) for _, s in reads_l), default=0))
 
 
-def map_reads(refs: dict, reads, p: Params, preset: str | None = None, workdir=None) -> dict:
+def map_reads(refs: dict, reads, p: Params, preset: str | None = None, workdir=None, secondary: bool = False) -> dict:
     """minimap2 (cs=short, primary only). refs: name -> sequence mapped as given (callers pass ext_seq for circles).
-    reads: path | list[str] | list[Rec]. Returns {ref_name: [Paf]}."""
+    reads: path | list[str] | list[Rec]. secondary=True also returns the secondary alignments (tag tp:A:S; polish.assign_reads uses them to
+    see a read's score on every reference). Returns {ref_name: [Paf]}."""
     rl = _reads_list(reads)
     out: dict = {k: [] for k in refs}
     if not rl or not refs:
@@ -181,10 +182,10 @@ def map_reads(refs: dict, reads, p: Params, preset: str | None = None, workdir=N
         write_fasta(td / "ref.fa", list(refs.items()), width=0)
         write_fasta(td / "reads.fa", rl, width=0)
         with open(td / "o.paf", "wb") as fh:
-            tools.run(["minimap2", "-x", preset or p.map_preset, "-c", "--cs", "--secondary=no", "-t", p.threads,
+            tools.run(["minimap2", "-x", preset or p.map_preset, "-c", "--cs", "--secondary=yes" if secondary else "--secondary=no", "-t", p.threads,
                        td / "ref.fa", td / "reads.fa"], log=td / "log", stdout=fh)
         for a in read_paf(td / "o.paf"):
-            if a.tags.get("tp", "P") == "P":
+            if secondary or a.tags.get("tp", "P") == "P":
                 out[a.tname].append(a)
     return out
 

@@ -17,7 +17,7 @@ from mtasm import profile as prof, provenance, tools
 from mtasm import __version__
 from mtasm.config import Params, STAGE_FIELDS
 from mtasm import genes
-from mtasm.core import canon as cn, decide as dc, paths, polish as pl
+from mtasm.core import canon as cn, decide as dc, paths, polish as pl, taxon as taxon_mod
 from mtasm.io.fastx import read_fastx, write_fasta
 from mtasm.reads import recruit as rc, sample as smp, seed as sd
 from mtasm.sdbg import graph as sg, thread as th
@@ -232,9 +232,21 @@ def _gc(d: dict) -> str:
 
 
 def _polish_note(warns: list, r, st: dict) -> None:
-    """A1: a polish rejected by the change-fraction guard is a status warning, never silent."""
-    if st.get("suspect"):
-        warns.append(f"polish_suspect:{r.id}")
+    """A1 / R2: a polish round rejected by the evidence guard (polish_suspect:<id>:round<k>) or a replicon without enough assigned reads
+    (polish_no_reads:<id>) is a status warning, never silent."""
+    for k in st.get("suspect_rounds", []):
+        warns.append(f"polish_suspect:{r.id}:round{k}")
+    if st.get("no_reads"):
+        warns.append(f"polish_no_reads:{r.id}")
+
+
+def _polish_args(dec, reps) -> dict:
+    """polish_all kwargs: excluded / foreign rings compete for reads (their reads are discarded); tie-break class of each polished replicon
+    (circle > linear_molecule > other partial)."""
+    extra = {f"x{i}": r.best.seq for i, r in enumerate(dec.excluded) if r.best is not None and r.best.seq}
+    prio = {str(i): (pl.PRIO_CIRCLE if r.verdict == "circle" else pl.PRIO_LINEAR if r.verdict == "linear_molecule" else pl.PRIO_PARTIAL)
+            for i, r in enumerate(reps)}
+    return {"extra": extra, "prio": prio}
 
 
 def _apply_core_notes(run, res: dict) -> None:
@@ -323,7 +335,7 @@ def _core(run: Run, reads: str, assembler: str, comps_cache: dict, outjson: Path
         for r in reps:
             r.graph_length = r.best.length            # length of the path as spelled in the (pre-polish) graph
         with prof.seg("core.polish"):                 # A1: all replicons polished together, reads assigned to the best-matching one
-            pol = pl.polish_all({str(i): r.best.seq for i, r in enumerate(reps)}, reads, p, wd)
+            pol = pl.polish_all({str(i): r.best.seq for i, r in enumerate(reps)}, reads, p, wd, **_polish_args(dec, reps))
         for i, r in enumerate(reps):                  # canon (COX1 start); evidence is not recomputed here
             seq, st = pol[str(i)]
             _polish_note(warns, r, st)
@@ -898,7 +910,7 @@ def _core_graph(run: Run, g, contigs: dict | None, reads, outjson: Path, utg_src
     for r in reps:
         r.graph_length = r.best.length
     with prof.seg("core.polish"):
-        pol = pl.polish_all({str(i): r.best.seq for i, r in enumerate(reps)}, reads, p, wd)      # reads None: no-op; A1 competitive assignment
+        pol = pl.polish_all({str(i): r.best.seq for i, r in enumerate(reps)}, reads, p, wd, **_polish_args(dec, reps))      # reads None: no-op; A1 competitive assignment
     for i, r in enumerate(reps):
         seq, st = pol[str(i)]
         _polish_note(warns, r, st)
@@ -984,6 +996,7 @@ def run_contigs(inp, outdir, p: Params | None = None, reads=None, resume=False, 
             tools.TRACE = None
         run.status.update(status=res["status"], kind=res["kind"], reasons=res["reasons"])
         _apply_core_notes(run, res)
+        _apply_core_notes(run, {"warnings": taxon_mod.taxon_warnings(p) if p.taxon else []})     # R4: taxon_resolved_to / taxon_absent_in_db
         ev["graph_input"] = res.get("input", {})
         if res.get("unresolved"):
             ev["unresolved"] = res["unresolved"]
