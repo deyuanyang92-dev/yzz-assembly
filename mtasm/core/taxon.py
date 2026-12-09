@@ -32,6 +32,23 @@ def _lineage_tokens(faa: str) -> frozenset:
     return frozenset(toks)
 
 
+MIN_ACC = 5      # same default as qc.params.QcParams.taxon_min_acc (core never imports qc)
+
+
+@lru_cache(maxsize=4)
+def _accessions(faa: str) -> dict:
+    """lowercase lineage token -> set of library accessions (first header field minus the _<n> gene suffix)."""
+    out: dict = {}
+    with open(faa) as f:
+        for l in f:
+            if l.startswith(">"):
+                h = l[1:].strip().split()[0]
+                a = h.split("|")[0].rsplit("_", 1)[0]
+                for t in _lineage(h):
+                    out.setdefault(t.lower(), set()).add(a)
+    return out
+
+
 def _taxa_sqlite() -> Path | None:
     """ete3 NCBI taxonomy sqlite ($MTASM_TAXA_DB, else ~/.etetoolkit/taxa.sqlite), read with the stdlib only; None when absent."""
     f = Path(os.environ.get("MTASM_TAXA_DB") or Path.home() / ".etetoolkit" / "taxa.sqlite")
@@ -66,13 +83,14 @@ def _resolve(taxon: str, faa: str) -> tuple:
     toks = _lineage_tokens(faa)
     if taxon.lower() in toks:
         return "present", taxon
+    acc = _accessions(faa)
+    first = None
     for anc in _ancestors(taxon):
         if anc.lower() in toks:
-            from ..qc import geneqc                          # the deepest ancestor may have only a few accessions: climb as qc does (MED-4)
-            from ..qc.params import QcParams
-            used, _ = geneqc.normalise_taxon(anc, geneqc.load_db_index(faa), QcParams().taxon_min_acc)
-            return "resolved", used
-    return "absent", taxon
+            first = first or anc
+            if len(acc.get(anc.lower(), ())) >= MIN_ACC:     # an ancestor with a few accessions would call a true relative foreign (qc MED-4)
+                return "resolved", anc
+    return ("resolved", first) if first else ("absent", taxon)
 
 
 def resolve_taxon(p: Params, taxon: str | None = None) -> tuple:
