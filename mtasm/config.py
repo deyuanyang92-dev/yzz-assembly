@@ -107,6 +107,13 @@ class Params:
     arb_consist_min: float = 0.90
     arb_span_cap: int = 5
     arb_max_tries: int = 3
+    # L6 extra replicons: an extra non-vetoed sDBG candidate is dropped as a copy of the main (rotation / reverse
+    # complement / EC-vs-raw near-identical version) when >= extra_dup_contain of its canonical k-mers (k = extra_dup_k,
+    # min of forward / reverse complement) occur in main + already accepted extras.  k = 15 (not 31): a 1 % point-mutant
+    # copy keeps 0.99**15 = 0.86 of its 15-mers but only 0.99**31 = 0.73 of its 31-mers; a 20 % divergent haplotype keeps
+    # ~0.8**15 = 0.04, unrelated chromosomes ~0.  extra_dup_contain = 0 disables the dedup (round-2 L6 behaviour).
+    extra_dup_k: int = 15
+    extra_dup_contain: float = 0.8
 
     # --- mt identification (5.4, 6.2) ---
     gene_min_node_len: int = 300
@@ -388,7 +395,7 @@ STAGE_OWN_FIELDS: dict = {
 # honest when new callers are added.
 STAGE_OWN_FIELDS["core"] = STAGE_OWN_FIELDS["core"] | frozenset({
     "sdbg_ec", "ec_min_reads", "ec_min_keep_frac", "arb_sources", "arb_span_min",
-    "arb_consist_min", "arb_span_cap", "arb_max_tries"})
+    "arb_consist_min", "arb_span_cap", "arb_max_tries", "extra_dup_k", "extra_dup_contain"})
 
 # Fields in no stage hash, with the reason they cannot change a cached stage's result.
 NO_RESULT_FIELDS: dict = {

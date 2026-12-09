@@ -295,6 +295,38 @@ def usable_decision(dec) -> bool:
     return any(r.verdict in ("circle", "linear_molecule") for r in dec.mt_circles + dec.mt_partial)
 
 
+def _canon_kmers(seq: str, k: int, circular: bool) -> set:
+    s = seq.upper()
+    if circular and len(s) >= k:
+        s = s + s[:k - 1]                      # wrap-around k-mers: a rotated copy shares every k-mer
+    r = revcomp(s)
+    n = len(s)
+    return {min(s[i:i + k], r[n - k - i:n - i]) for i in range(n - k + 1)}
+
+
+def dedup_extras(main, extras: list, p: Params) -> tuple[list, dict]:
+    """L6: drop extra candidates that are copies of the main or of an extra kept before them.
+
+    Containment of X = |K(X) & (K(main) | K(kept extras))| / |K(X)| over canonical k-mers (strand- and
+    rotation-invariant).  X is dropped when containment >= p.extra_dup_contain.  Returns (kept, {id: "dup(c)"}).
+    """
+    thr = getattr(p, "extra_dup_contain", 0.8)
+    if thr <= 0 or not extras:
+        return list(extras), {}
+    k = max(1, int(getattr(p, "extra_dup_k", 15)))
+    pool = _canon_kmers(main.seq or "", k, bool(paths.e1_of(main)))
+    kept, dropped = [], {}
+    for x in extras:
+        kx = _canon_kmers(x.seq or "", k, bool(paths.e1_of(x)))
+        c = len(kx & pool) / len(kx) if kx else 1.0
+        if c >= thr:
+            dropped[x.id] = f"dup({c:.3f})"
+            continue
+        kept.append(x)
+        pool |= kx
+    return kept, dropped
+
+
 def try_ordered(ordered: list, build, p: Params):
     """Run ``build(candidate) -> value, decision`` with bounded fallback.
 

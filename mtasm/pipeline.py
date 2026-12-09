@@ -329,6 +329,7 @@ def _core(run: Run, reads: str, assembler: str, comps_cache: dict, outjson: Path
             ordered, table = arb.arbitrate(cands, reads, seed_info, p, wd)
         legacy = bool(table and table[0].get("legacy_sdbg_only"))
         arb_fallback = None
+        extra_dropped_info, extra_kept_info = {}, []
         # A vetoed best row means every row was vetoed (non-vetoed rows sort
         # first).  In that case arbitration has no admissible answer, so keep
         # the historical sDBG candidate ordering and decision path.
@@ -356,11 +357,18 @@ def _core(run: Run, reads: str, assembler: str, comps_cache: dict, outjson: Path
                 extra_sdbg = [c for i, c in enumerate(ordered)
                               if i != chosen and c.source == "sdbg" and not getattr(c, "_arb_veto", False)
                               and not getattr(c, "veto", [])]
+                # Copies of the main (rotation / reverse complement / EC vs raw
+                # near-identical versions) are removed by canonical k-mer
+                # containment first; replicons()' own dedup does not catch them.
+                extra_sdbg, extra_dropped = arb.dedup_extras(main, extra_sdbg, p)
+                if extra_dropped:
+                    extra_dropped_info = extra_dropped
                 if extra_sdbg:
                     # Arbitration chooses the primary molecule.  Species may
                     # still have several distinct circles, so let the existing
                     # replicon containment/rotation logic retain genuine sDBG
-                    # extras and discard duplicate representations.
+                    # extras.
+                    extra_kept_info = [c.id for c in extra_sdbg]
                     rs = paths.replicons([main, *extra_sdbg], reads, p, workdir=wd, unresolved=unres)
                     dec = dc.decide(rs, p, has_reads=True, foreign_probe=_foreign_probe(p, wd))
         missing = sorted({x for row in table for x in row.get("arb_source_missing", [])})
@@ -368,6 +376,10 @@ def _core(run: Run, reads: str, assembler: str, comps_cache: dict, outjson: Path
                     "winner_rank": chosen + 1 if chosen >= 0 else None, "candidates": table}
         if arb_fallback:
             arb_info["arb_fallback"] = arb_fallback
+        if extra_kept_info:
+            arb_info["extra_kept"] = extra_kept_info
+        if extra_dropped_info:
+            arb_info["extra_dropped"] = extra_dropped_info
         if missing:
             arb_info["arb_source_missing"] = missing
         reps = dec.mt_circles + dec.mt_partial

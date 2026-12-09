@@ -214,3 +214,57 @@ def test_span_demotion_never_penalises_linear_candidate(tmp_path, monkeypatch):
     monkeypatch.setattr(arb, "_genes", lambda *_a: None)
     ordered, _table = arb.arbitrate([], "unused", {}, Params(screen_min=1), tmp_path)
     assert [c.id for c in ordered] == ["linear", "circle"]
+
+
+def _rand_seq(n, seed):
+    import random
+    rng = random.Random(seed)
+    return "".join(rng.choice("ACGT") for _ in range(n))
+
+
+def _mutate(seq, frac, seed):
+    import random
+    rng = random.Random(seed)
+    s = list(seq)
+    for i in rng.sample(range(len(s)), int(len(s) * frac)):
+        s[i] = rng.choice([b for b in "ACGT" if b != s[i]])
+    return "".join(s)
+
+
+def _ring(cid, seq):
+    return PathCand(id=cid, seq=seq, length=len(seq), kind="ring", source="sdbg")
+
+
+def test_extra_dedup_drops_rotated_revcomp_copy():
+    from mtasm.io.fastx import revcomp
+    main = _ring("m", _rand_seq(16000, 1))
+    rot = main.seq[5000:] + main.seq[:5000]
+    kept, dropped = arb.dedup_extras(main, [_ring("x", revcomp(rot))], Params())
+    assert kept == [] and list(dropped) == ["x"] and dropped["x"].startswith("dup(")
+    assert float(dropped["x"][4:-1]) > 0.99
+
+
+def test_extra_dedup_drops_one_percent_point_mutant():
+    main = _ring("m", _rand_seq(16000, 2))
+    kept, dropped = arb.dedup_extras(main, [_ring("x", _mutate(main.seq, 0.01, 3))], Params())
+    assert kept == [] and "x" in dropped
+
+
+def test_extra_dedup_keeps_unrelated_ring_and_drops_copy_of_kept_extra():
+    main = _ring("m", _rand_seq(16000, 4))
+    other = _ring("o", _rand_seq(9000, 5))
+    copy = _ring("oc", other.seq[3000:] + other.seq[:3000])
+    kept, dropped = arb.dedup_extras(main, [other, copy], Params())
+    assert [c.id for c in kept] == ["o"] and list(dropped) == ["oc"]
+
+
+def test_extra_dedup_keeps_twenty_percent_divergent_haplotype():
+    main = _ring("F", _rand_seq(16000, 6))
+    kept, dropped = arb.dedup_extras(main, [_ring("M", _mutate(main.seq, 0.20, 7))], Params())
+    assert [c.id for c in kept] == ["M"] and dropped == {}
+
+
+def test_extra_dedup_disabled_by_zero_threshold():
+    main = _ring("m", _rand_seq(4000, 8))
+    kept, dropped = arb.dedup_extras(main, [_ring("x", main.seq)], replace(Params(), extra_dup_contain=0.0))
+    assert [c.id for c in kept] == ["x"] and dropped == {}
