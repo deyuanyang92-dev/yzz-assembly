@@ -190,6 +190,8 @@ class Params:
     end_cross_frac: float = 0.1         # linear_molecule: reads running past an end (outside the pile-up) must be <= this * pile-up
     terminal_align_window: int = 1000   # linear dead-end extension: alignment must touch this terminal interval
     terminal_lowcx_run: int = 200       # stop after this many continuously low-complexity extension bases
+    terminal_min_overhang: int = 20     # T16e S1: shortest registered read tail that votes in the terminal extension
+    terminal_ext_rounds: int = 3        # T16e S3: extend -> re-map rounds for a linear dead end (until unchanged)
 
     # --- S9 linear joining (review E) ---
     join_min_len: int = 1000            # fragments shorter than this are not joined
@@ -368,7 +370,7 @@ STAGE_OWN_FIELDS: dict = {
         "span_min_reads", "clip_conflict_frac", "rotate_pad", "end_pileup_min", "end_pileup_frac", "end_pileup_window",
         "anchor_k", "anchor_step", "anchor_span", "anchor_min_votes", "self_shift_merge", "ident_window", "ident_slack",
         "ident_indel_penalty", "lowc_min_distinct4", "hint_min_overlap", "hint_min_identity", "clip_min", "clip_window",
-        "terminal_align_window", "terminal_lowcx_run",
+        "terminal_align_window", "terminal_lowcx_run", "terminal_min_overhang", "terminal_ext_rounds",
         "end_zone", "end_cross_frac",
         # core/repcheck.py
         "repcheck_flank", "repcheck_abs", "repcheck_rel", "repcheck_min_reads"}),

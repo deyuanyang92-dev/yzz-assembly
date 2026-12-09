@@ -102,7 +102,7 @@ def test_terminal_extension_stops_inside_continuous_low_complexity():
     out, st = circ.extend_terminals(seq, pf, reads, p)
     ext = out[len(seq):]
     assert st["right"]["stopped_lowcx"] and 80 <= len(ext) < len(tail)
-    assert st["right"]["spanning_reads"] == 2
+    assert st["right"]["spanning_reads"] == 0       # T16e S2: GCTAGC never re-anchors on the opposite end
     assert "GCTAGC" not in ext
 
 

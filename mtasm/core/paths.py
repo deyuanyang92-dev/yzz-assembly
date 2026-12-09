@@ -613,14 +613,28 @@ def replicons(cands: list, reads, p: Params | None = None, genes=None, workdir=N
         else:
             extension = None
             if pf is not None and rl:
-                extended, extension = circ.extend_terminals(c.seq, pf, rl, p)
-                if extended != c.seq:
+                total = {"left": 0, "right": 0}
+                stale = False
+                for _ in range(max(1, p.terminal_ext_rounds)):          # T16e S3: extend -> re-map until unchanged
+                    extended, extension = circ.extend_terminals(c.seq, pf, rl, p)
+                    for k in total:
+                        total[k] += extension[k]["length"]
+                        extension[k]["total_length"] = total[k]
+                    stale = extended != c.seq
+                    if not stale:
+                        break
                     c.seq, c.length = extended, len(extended)
                     # Re-map to the extended linear target: end classification,
                     # local depth and diagnostics must use its new coordinates.
                     pf = circ.map_reads({c.id: c.seq}, rl, p, workdir=workdir)[c.id]
                     c.depth = unique_depth(pf, c.length, False, p)
                     r.depth = c.depth
+                if stale:
+                    # Round limit hit: the last stats describe the pre-extension end.  F4 must judge the
+                    # final sequence, so re-collect end evidence on it (diagnosis only, not applied).
+                    _, extension = circ.extend_terminals(c.seq, pf, rl, p)
+                    for k in total:
+                        extension[k]["total_length"] = total[k]
             r.circ = circ.circ_evidence(c.seq, None, p)
             r.reason, r.end_pileup = circ.linear_class(c.length, pf, r.circ, p, seq=c.seq)
             if itr_check_on(p) and r.circ.inverted_terminal and rl:   # DESIGN_repeat_span 7: diagnosis only
@@ -629,12 +643,16 @@ def replicons(cands: list, reads, p: Params | None = None, genes=None, workdir=N
             r.reason = linear_reason(r.reason, c.reason)
             # F4 is diagnostic after linear_class.  In particular it can
             # never re-label a genuine linear_molecule (F5).
+            # T16e S4: both ends at the read limit (no spanning / beyond read, pile below the linear_molecule
+            # threshold) -> terminal_lowcx (reads stop in a repeat: repeat_unspanned) or terminal_dropout
+            # (read molecules end there: reason stays broken, recorded in repeat_fill -> variants.tsv).
             if r.reason in ("broken", "linear_or_broken"):
-                low = circ.terminal_lowcx_evidence(c.seq, pf or [], p, extension)
                 piles = dict(zip(("left", "right"), r.end_pileup or (0, 0)))
-                no_pile = low is not None and all(piles[k] == 0 for k in low["ends"])
-                if low is not None and no_pile and low["spanning_reads"] == 0:
-                    r.reason = "repeat_unspanned"
+                thr = circ.end_pile_threshold(c.length, pf or [], p)
+                low = circ.terminal_end_evidence(c.seq, pf or [], p, extension, piles, thr)
+                if low is not None:
+                    if low["kind"] == "terminal_lowcx":
+                        r.reason = "repeat_unspanned"
                     c.repeat_fill.append(low)
             r.verdict = "partial"
         return r

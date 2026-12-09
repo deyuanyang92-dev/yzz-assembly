@@ -330,49 +330,92 @@ def _consensus_extension(tails: list[str], p: Params) -> tuple[str, dict]:
         if low_run >= p.terminal_lowcx_run:
             break
     seq = "".join(out)
-    spanning = sum(_tail_spans_lowcx(x, p) for x in tails)
     return seq, {"reads": len(tails), "agreement": round(min_agree if seq else 0.0, 3),
                  "low_complexity": low_run >= p.terminal_lowcx_run,
                  "stopped_lowcx": low_run >= p.terminal_lowcx_run, "length": len(seq),
-                 "lowcx_start": low_start, "spanning_reads": spanning}
+                 "lowcx_start": low_start, "spanning_reads": 0}
 
 
-def _tail_spans_lowcx(tail: str, p: Params) -> bool:
-    """A tail spans a terminal repeat when it enters a sufficiently long
-    lowcx run and subsequently reaches an ordinary sync-k window."""
+TERMINAL_REANCHOR_LEN = 300     # F4 S2: sequence after a tail's lowcx run that must re-anchor ...
+TERMINAL_OPPOSITE_LEN = 2000    # ... on this terminal interval of the opposite contig end
+
+
+def _reanchors(seg: str, target: str, p: Params) -> bool:
+    """seg (forward orientation) shares >= anchor_min_votes anchor_k-mers (either strand) with target."""
+    k = p.anchor_k
+    if len(seg) < k or len(target) < k:
+        return False
+    km = {target[i:i + k].upper() for i in range(len(target) - k + 1)}
+    km |= {revcomp(x) for x in list(km)}
+    s = seg.upper()
+    return sum(1 for i in range(len(s) - k + 1) if s[i:i + k] in km) >= p.anchor_min_votes
+
+
+def _tail_spans_lowcx(tail: str, p: Params, opposite: str = "", left: bool = False) -> bool:
+    """F4 S2: a tail spans a terminal repeat only when, after a lowcx run >= terminal_lowcx_run, its next
+    TERMINAL_REANCHOR_LEN bp re-anchor on ``opposite`` (the opposite terminal 2 kb of the contig: a ring continues
+    there).  A chimera / NUMT tail that leaves the repeat into foreign sequence does not span.  Left tails are
+    endpoint-outward (reversed), so they are un-reversed before the anchor test."""
     run = 0
     for end in range(p.sync_k, len(tail) + 1):
         if _lowcx_kmer(tail[:end], p):
             run = max(p.sync_k, run + 1) if run else p.sync_k
         else:
             if run >= p.terminal_lowcx_run:
-                return True
+                seg = tail[end - p.sync_k:end - p.sync_k + TERMINAL_REANCHOR_LEN]
+                return _reanchors(seg[::-1] if left else seg, opposite, p)
             run = 0
     return False
 
 
 def extend_terminals(seq: str, pafs: list, reads, p: Params) -> tuple[str, dict]:
-    """Extend both dead ends of a linear sequence from aligned read overhangs.
+    """Extend both dead ends of a linear sequence from aligned read overhangs (F3, T16e S1).
 
-    Alignments need only reach the terminal 1 kb; each usable tail overhangs
-    by at least ``clip_min``.  Tails are represented endpoint-outward so the
-    same deterministic column voter handles both orientations and both ends.
+    Only alignments reaching within ``clip_window`` of an end vote; their tail is registered to the end by removing the
+    alignment offset (left: tstart, right: L - tend), and any overhang >= ``terminal_min_overhang`` is used.  Alignments
+    ending deeper (<= terminal_align_window) with an overhang >= clip_min are counted as ``clipped_reads``, never voted
+    (chimeras / NUMT junctions).  Tails are endpoint-outward so one column voter handles both ends.
+    Per-end stats add: clipped_reads, beyond (tails >= clip_min past the consensus; beyond_short: 21 bp .. clip_min),
+    enter_lowcx (tails whose first sync_k window
+    past the consensus end is low complexity) and spanning_reads (S2: lowcx run then re-anchor on the opposite end).
     """
     rl = dict(_reads_list(reads))
     L = len(seq)
     tails = {"left": [], "right": []}
+    clipped = {"left": 0, "right": 0}
     for a in pafs or []:
         raw = rl.get(a.qname)
         if raw is None:
             continue
         q = raw if a.strand == "+" else revcomp(raw)
         qs, qe = (a.qstart, a.qend) if a.strand == "+" else (a.qlen - a.qend, a.qlen - a.qstart)
-        if a.tstart <= p.terminal_align_window and qs >= p.clip_min:
-            tails["left"].append(q[:qs][::-1])
-        if a.tend >= L - p.terminal_align_window and len(q) - qe >= p.clip_min:
-            tails["right"].append(q[qe:])
+        if a.tstart <= p.terminal_align_window and qs > 0:
+            if a.tstart <= p.clip_window:
+                t = q[:qs][::-1][a.tstart:]
+                if len(t) >= p.terminal_min_overhang:
+                    tails["left"].append(t)
+            elif qs >= p.clip_min:
+                clipped["left"] += 1
+        if a.tend >= L - p.terminal_align_window and len(q) - qe > 0:
+            if a.tend >= L - p.clip_window:
+                t = q[qe:][L - a.tend:]
+                if len(t) >= p.terminal_min_overhang:
+                    tails["right"].append(t)
+            elif len(q) - qe >= p.clip_min:
+                clipped["right"] += 1
     left, ls = _consensus_extension(tails["left"], p)
     right, rs = _consensus_extension(tails["right"], p)
+    opp = {"left": seq[-TERMINAL_OPPOSITE_LEN:], "right": seq[:TERMINAL_OPPOSITE_LEN]}
+    for k, st, ext in (("left", ls, left), ("right", rs, right)):
+        st["spanning_reads"] = sum(_tail_spans_lowcx(t, p, opp[k], k == "left") for t in tails[k])
+        st["clipped_reads"] = clipped[k]
+        # beyond: tails running >= clip_min past the consensus (a real continuation, the overhang notion of
+        # linear_class); shorter disagreeing leftovers (untrimmed PCR primer / adapter, ragged molecule ends:
+        # ERR13725951 21-43 bp, docs/ISSUES_t16e.md T16e-1) are only counted as beyond_short.
+        st["beyond"] = sum(1 for t in tails[k] if len(t) - len(ext) >= p.clip_min)
+        st["beyond_short"] = sum(1 for t in tails[k] if 20 < len(t) - len(ext) < p.clip_min)
+        st["enter_lowcx"] = sum(1 for t in tails[k]
+                                if len(t) >= len(ext) + p.sync_k and _lowcx_kmer(t[:len(ext) + p.sync_k], p))
     return left[::-1] + seq + right, {"left": ls, "right": rs}
 
 
@@ -393,6 +436,53 @@ def _terminal_histogram(L: int, pafs: list, p: Params) -> dict:
         if a.tend >= L - p.terminal_align_window:
             hist["right"][a.tend + right_overhang(a)] += 1
     return {k: {str(x): n for x, n in sorted(v.items())} for k, v in hist.items()}
+
+
+def _trailing_lowcx_run(s: str, p: Params) -> int:
+    """Length (bp) of the low-complexity run at the 3' end of s (0 when the last sync_k window is not lowcx)."""
+    n = 0
+    for end in range(len(s), p.sync_k - 1, -1):
+        if not _lowcx_kmer(s[:end], p):
+            break
+        n += 1
+    return n + p.sync_k - 1 if n else 0
+
+
+def end_pile_threshold(L: int, pafs: list, p: Params) -> float:
+    """The linear_molecule end pile-up threshold of linear_class (global, without the lowcx-tip raise)."""
+    return max(p.end_pileup_min, p.end_pileup_frac * aligned_depth(pafs or [], L))
+
+
+def terminal_end_evidence(seq: str, pafs: list, p: Params, extension: dict | None, piles: dict, thr: float) -> dict | None:
+    """F4 (T16e S4): both ends extended to the read limit and no read past either end -- per end spanning == 0
+    (S2 re-anchor definition), < 2 tails beyond the consensus and an end pile below the linear_molecule threshold.
+    kind terminal_lowcx when an end's tip has a trailing lowcx run >= 2 * sync_k or >= 2 tails enter lowcx just past
+    the end (reads stop inside a repeat); otherwise terminal_dropout (read molecules simply end there, e.g. a PCR
+    dropout).  None when any end has read support past it or a pile-up (a linear_molecule is never re-labelled)."""
+    ext = extension or {}
+    ends = {}
+    for k in ("left", "right"):
+        st = ext.get(k, {})
+        tip = seq[:p.terminal_lowcx_run] if k == "left" else seq[-p.terminal_lowcx_run:]
+        ends[k] = {"ext": st.get("total_length", st.get("length", 0)), "pile": (piles or {}).get(k, 0),
+                   "beyond": st.get("beyond", 0), "beyond_short": st.get("beyond_short", 0),
+                   "spanning": st.get("spanning_reads", 0),
+                   "clipped": st.get("clipped_reads", 0), "enter_lowcx": st.get("enter_lowcx", 0),
+                   "tip_lowcx_run": _trailing_lowcx_run(tip[::-1] if k == "left" else tip, p)}
+    if any(e["spanning"] or e["beyond"] >= 2 or e["pile"] >= thr for e in ends.values()):
+        return None
+    low = [k for k, e in ends.items() if e["tip_lowcx_run"] >= 2 * p.sync_k or e["enter_lowcx"] >= 2]
+    if not low and extension is None:       # no reads were examined: a dropout claim needs read evidence
+        return None
+    run = max(1, p.terminal_lowcx_run)
+    coords = {"left": [0, min(run, len(seq))], "right": [max(0, len(seq) - run), len(seq)]}
+    rec = {"kind": "terminal_lowcx" if low else "terminal_dropout", "ends": low or ["left", "right"],
+           "per_end": ends, "coordinates": coords, "spanning_reads": 0, "distance": 0, "filled": False,
+           "pile_threshold": round(thr, 2), "terminal_histogram": _terminal_histogram(len(seq), pafs, p)}
+    if low:
+        k = low[0]
+        rec["motif"] = _motif(seq[:run] if k == "left" else seq[-run:])
+    return rec
 
 
 def terminal_lowcx_evidence(seq: str, pafs: list, p: Params, extension: dict | None = None) -> dict | None:
@@ -439,8 +529,7 @@ def linear_class(L: int, pafs: list | None, ev: CircEvidence, p: Params, seq: st
         ev.inverted_terminal = itr_extent(seq)[0]       # unified ITR definition (PLAN_beat_himt 8.3), len5
     if pafs is None:
         return "linear_or_broken", None
-    depth = aligned_depth(pafs, L)
-    thr = max(p.end_pileup_min, p.end_pileup_frac * depth)
+    thr = end_pile_threshold(L, pafs, p)
     e = end_pileup(L, pafs, p)
     pl, pr = e["left"]["pile"], e["right"]["pile"]
     tl = max(thr, 0.5 * _local_end_depth(L, pafs, "left")) if seq and _only_terminal_lowcx(seq, "left", p) else thr
