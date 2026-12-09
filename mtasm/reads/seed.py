@@ -26,6 +26,8 @@ class SeedResult:
     mode: str = "syncasm"
     subset_frac: float = 1.0       # fraction of reads syncasm saw (syncasm_max_bases hash subset)
     subset_fallback: str = ""      # subset verdict (foreign_only | not_found) that triggered the full-read re-run
+    foreign_ids: list = field(default_factory=list)  # R1-A: unitigs with a diamond hit judged "out" by the taxon vote (export may write them to extras/foreign, never to the mt fasta)
+    foreign_retry: str = ""        # R1-A: "weak_in" (a weak seed rescued the run after foreign_only) | "none" (retry found nothing) | "" (not tried / off)
 
 
 def select_unitigs(uts: list, min_len: int, min_kc_per_bp: float) -> list:
@@ -36,6 +38,33 @@ def _hit_ids(fasta, p: Params, wd: Path, tag: str) -> set:
     rows = genes.run_diamond(fasta, genes.db_dir(p) / "ann.dmnd", ["qseqid", "sseqid", "bitscore", "qstart", "qend"],
                              p, wd / f"{tag}.dmd", log=wd / f"diamond_{tag}.log")
     return {r[0] for r in rows}
+
+
+def _covered_by(query_fa, target_fa, wd: Path, p: Params, tag: str, min_block: int = 200) -> dict:
+    """R1-A: {query id: fraction of the query covered by asm20 alignments (blocks >= min_block bp) to target_fa}; used to drop weak unitigs
+    that are copies / fragments of an already foreign unitig."""
+    paf = wd / f"{tag}.paf"
+    with open(paf, "wb") as fh:
+        tools.run(["minimap2", "-cx", "asm20", "--secondary=no", "-t", max(1, p.threads), target_fa, query_fa],
+                  log=wd / f"{tag}.log", timeout=p.tool_timeout, check=False, stdout=fh)
+    qlen: dict = {}
+    spans: dict = {}
+    for line in paf.read_text().splitlines():
+        x = line.split("\t")
+        if len(x) < 11 or int(x[10]) < min_block:
+            continue
+        qlen[x[0]] = int(x[1])
+        spans.setdefault(x[0], []).append((int(x[2]), int(x[3])))
+    cov: dict = {}
+    for q, sp_ in spans.items():
+        tot, end = 0, -1
+        for a, b in sorted(sp_):
+            a = max(a, end)
+            if b > a:
+                tot += b - a
+                end = b
+        cov[q] = tot / max(1, qlen[q])
+    return cov
 
 
 def _syncasm_threads(p: Params, reads) -> int:
@@ -80,14 +109,24 @@ def _seed_syncasm_on(reads, p: Params, wd) -> SeedResult:
                 with prof.seg("seed.taxon_vote"):
                     votes = taxon.taxon_vote(wd / "bait_all.fa", p.taxon, p, wd)
                 keep_set = {n for n in hits if taxon.vote_of(votes, n).verdict == "in"}
+                res.foreign_ids = sorted(n for n in hits if taxon.vote_of(votes, n).verdict == "out")
                 if not keep_set:
                     g: dict = {}
                     for v in votes.values():
                         if v.best_taxon:
                             g[v.best_taxon] = g.get(v.best_taxon, 0) + v.n_total
                     res.groups = g
-                    res.status = "foreign_only"
-                    return res
+                    if not p.seed_foreign_retry:
+                        res.status = "foreign_only"
+                        return res
+                    # R1-A (PLAN 7.1.1): only foreign strong seeds -> do not give up; a low-depth host mt may sit in the weak unitigs
+                    keep_set = _weak_after_foreign(uts, byname, res.foreign_ids, p, wd)
+                    res.foreign_retry = "weak_in" if keep_set else "none"
+                    if keep_set:
+                        res.weak = True
+                    else:
+                        res.status = "foreign_only"
+                        return res
             else:
                 keep_set = set(hits)
     if not keep_set and not res.n_hit:
@@ -109,6 +148,28 @@ def _seed_syncasm_on(reads, p: Params, wd) -> SeedResult:
     res.ids, res.bait_fa = ids, str(wd / "bait.fa")
     res.lengths = {n: len(byname[n]) for n in ids}
     return res
+
+
+def _weak_after_foreign(uts: list, byname: dict, foreign_ids: list, p: Params, wd: Path) -> set:
+    """R1-A: weak seeds (weak_min_len / weak_min_kc_per_bp) after removing the foreign unitigs and every unitig whose asm20 cand_cov
+    against them is >= p.seed_foreign_cand_cov; diamond + taxon vote on the rest; returns the ids judged "in" (empty = none)."""
+    out = set(foreign_ids)
+    weak = [(n, s, kc) for n, s, kc in select_unitigs(uts, p.weak_min_len, p.weak_min_kc_per_bp) if n not in out]
+    if not weak or not out:
+        return set()
+    write_fasta(wd / "foreign.fa", [(n, byname[n]) for n in sorted(out)], width=0)
+    write_fasta(wd / "weak_retry_all.fa", [(n, s) for n, s, _ in weak], width=0)
+    cov = _covered_by(wd / "weak_retry_all.fa", wd / "foreign.fa", wd, p, "weak_retry_vs_foreign")
+    weak = [(n, s, kc) for n, s, kc in weak if cov.get(n, 0.0) < p.seed_foreign_cand_cov]
+    if not weak:
+        return set()
+    write_fasta(wd / "weak_retry.fa", [(n, s) for n, s, _ in weak], width=0)
+    hits = _hit_ids(wd / "weak_retry.fa", p, wd, "weak_retry")
+    if not hits:
+        return set()
+    write_fasta(wd / "weak_retry_hit.fa", [(n, byname[n]) for n in sorted(hits)], width=0)
+    votes = taxon.taxon_vote(wd / "weak_retry_hit.fa", p.taxon, p, wd)
+    return {n for n in hits if taxon.vote_of(votes, n).verdict == "in"}
 
 
 def seed_syncasm(reads, p: Params, wd) -> SeedResult:

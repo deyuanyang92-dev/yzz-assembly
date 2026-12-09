@@ -46,6 +46,8 @@ class Params:
     seed_min_kc_per_bp: float = 3.0
     weak_min_len: int = 500                 # weak seed (only when no strong bait at all): length / KC/l / any in-taxon hit
     weak_min_kc_per_bp: float = 1.0
+    seed_foreign_retry: bool = True         # R1-A: strong seeds all foreign -> try weak seeds (minus foreign-like unitigs) before foreign_only; False = old behaviour
+    seed_foreign_cand_cov: float = 0.5      # R1-A: weak unitig dropped when >= this fraction of it aligns (asm20) to a foreign unitig
     protein_seed_bases: int = 200_000_000   # --seed protein: fixed-seed subsample diamond-searched directly
     protein_seed_max_reads: int = 500       # hit reads kept as bait in --seed protein
 
@@ -279,7 +281,7 @@ STAGE_OWN_FIELDS: dict = {
     # identical to 1 thread, so the thread choice is hashed from seed on (conservative).
     "seed": frozenset({"syncasm_k", "syncasm_c", "syncasm_threads", "syncasm_auto_bytes", "syncasm_max_bases", "syncasm_fallback_gb", "threads",
                        "seed_min_len", "seed_min_kc_per_bp", "weak_min_len", "weak_min_kc_per_bp",
-                       "protein_seed_bases", "protein_seed_max_reads"}) | _GENE_FIELDS,
+                       "seed_foreign_retry", "seed_foreign_cand_cov", "protein_seed_bases", "protein_seed_max_reads"}) | _GENE_FIELDS,
     "recruit": frozenset({
         # reads/recruit.py
         "map_preset", "recruit_w", "recruit_rounds", "recruit_min_block", "recruit_min_identity", "recruit_cover_frac",
