@@ -104,6 +104,21 @@ def build_parser() -> argparse.ArgumentParser:
     ci.add_argument("--platform", choices=["HIFI", "ONT"], default="HIFI")
     ci.add_argument("--workdir", default=None, help="directory for minimap2 temporaries (default: system temp)")
 
+    q = sub.add_parser("qc", help="independent QC of candidate mt sequences from any tool (genes / taxon / structure; reads not yet)",
+                       description="DESIGN_asmqc. Implemented: T (one diamond vs metasm.dmnd: genes, taxon vote, nearest accession), S (terminal overlap, "
+                                   "concatemer / dimer, ITR), F (--ref, warnings only), verdict + run aggregation. Reads (R) are not implemented yet, so a clean "
+                                   "result is 'unverified' (exit 2). Output OUTDIR/qc/{qc.json,qc.tsv,qc_genes.tsv,suggest/}. Exit: 0 pass, 2 unverified, 3 suspect_*, 4 fail / no_output. "
+                                   "Without --taxon no foreign check is possible (status capped, warning taxon_unchecked).")
+    q.add_argument("--fasta", action="append", required=True, help="candidate FASTA (repeatable; pair each with --label)")
+    q.add_argument("--label", action="append", default=None, help="label of the preceding --fasta (default: file stem; labels must match the --fasta count)")
+    q.add_argument("--reads", nargs="*", default=None, help="accepted, not used yet (read evidence not implemented)")
+    q.add_argument("--ref", default=None, help="reference FASTA (F evidence, warnings only)")
+    q.add_argument("--taxon", default=None, help="host taxon (a lineage token, e.g. Annelida); needed for the foreign check")
+    q.add_argument("--gencode", type=int, default=None)
+    q.add_argument("--db", default=None, help="directory with metasm.dmnd (+ metasm.faa); default $MTASM_DB / Params.db_dir")
+    q.add_argument("-o", "--outdir", required=True)
+    q.add_argument("-t", "--threads", type=int, default=4)
+
     d = sub.add_parser("doctor", help="list external programs and versions")
     d.add_argument("--json", action="store_true")
     return ap
@@ -237,6 +252,40 @@ def cmd_circ(args) -> int:
     return 0
 
 
+def cmd_qc(args) -> int:
+    from pathlib import Path
+    from .config import preset
+    from .core import genes
+    from .qc import run as qcrun
+    labels = args.label or []
+    if labels and len(labels) != len(args.fasta):
+        return _err("--label must be given once per --fasta")
+    labels = labels or [Path(f).stem for f in args.fasta]
+    if len(set(labels)) != len(labels):
+        return _err("labels must be unique")
+    for f in args.fasta:
+        if not os.path.isfile(f):
+            print(f"mtasm qc: warning: not found: {f} (reported as no_output)", file=sys.stderr)
+    if args.ref and not os.path.isfile(args.ref):
+        return _err(f"reference not found: {args.ref}")
+    if args.reads:
+        print("mtasm qc: warning: --reads is not used yet (read evidence not implemented); status is capped at 'unverified'", file=sys.stderr)
+    p = preset("HIFI")
+    db = Path(args.db) if args.db else genes.db_dir(p)
+    if not (db / "metasm.dmnd").is_file():
+        return _err(f"diamond DB not found: {db / 'metasm.dmnd'} (--db or MTASM_DB)")
+    if tools.find("diamond") is None:
+        return _err("diamond not found")
+    try:
+        doc, rc = qcrun.run_qc(list(zip(args.fasta, labels)), args.outdir, taxon=args.taxon, gencode=args.gencode, db=str(db),
+                               threads=args.threads, ref=args.ref, p=p)
+    except tools.ToolError as e:
+        return _err(str(e))
+    for label, r in doc["runs"].items():
+        print(f"{label}\t{r['status']}\t{','.join(x['code'] for x in r['reasons']) or '-'}\trecommended={','.join(r['recommended']) or '-'}")
+    return rc
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     if getattr(args, "resume_ignore_code", False) and not args.resume:
@@ -248,6 +297,8 @@ def main(argv=None) -> int:
         return cmd_genes(args)
     if args.cmd == "circ":
         return cmd_circ(args)
+    if args.cmd == "qc":
+        return cmd_qc(args)
     if args.cmd == "table":
         from .table import table
         return table(args.rundirs, args.fields.split(",") if args.fields else None, args.header, args.strict)

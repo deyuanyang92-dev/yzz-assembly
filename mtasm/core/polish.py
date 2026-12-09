@@ -6,6 +6,7 @@ stop early when a round makes 0 changes. Thresholds: config.Params.polish_*.
 """
 from __future__ import annotations
 from collections import Counter, defaultdict
+from typing import NamedTuple
 import numpy as np
 from mtasm.config import Params
 from mtasm.core import circ
@@ -49,12 +50,17 @@ def coverage_from_ranges(L: int, ranges) -> np.ndarray:
     return base + np.cumsum(diff[:L])
 
 
-def _round(seq: str, reads, p: Params, workdir=None) -> tuple:
-    """One voting round. Returns (new_seq, stats dict)."""
+class Edit(NamedTuple):
+    """One consensus edit: pos (0-based, circle coordinate), kind sub | del | ins (ins = insert before pos), payload (alt base / inserted seq / None)."""
+    pos: int
+    kind: str
+    payload: object
+
+
+def vote_edits_cov(seq: str, pafs, p: Params) -> tuple:
+    """Vote only (nothing is written back): (list[Edit], cov ndarray over seq). pafs: PAFs (with cs) of reads mapped to seq extended by a
+    pad copy (circ.ext_seq). Same thresholds as polish (polish_min_cov / polish_min_frac / polish_homopolymer_frac)."""
     L = len(seq)
-    rl = circ._reads_list(reads)
-    pad = circ.pad_for(rl, p)
-    pafs = circ.map_reads({"ref": circ.ext_seq(seq, pad)}, reads, p, workdir=workdir)["ref"]
     spans: list = []                       # (start, length) of every covered stretch; counted in one numpy pass below
     sub: dict = defaultdict(Counter)       # pos -> alt base counts
     dele: Counter = Counter()              # pos -> reads with this base deleted
@@ -80,18 +86,17 @@ def _round(seq: str, reads, p: Params, workdir=None) -> tuple:
             elif op == "+":
                 ins[t % L][arg] += 1
     cov = coverage_from_ranges(L, spans)
-    edits = []                              # (pos, kind, payload)
-    nsub = ndel = nins = 0
+    edits: list = []
     for pos, c in sub.items():
         n_cov = int(cov[pos])
         alt, n = c.most_common(1)[0]
         if n_cov >= p.polish_min_cov and n >= p.polish_min_cov and n / n_cov >= p.polish_min_frac:
-            edits.append((pos, "sub", alt)); nsub += 1
+            edits.append(Edit(pos, "sub", alt))
     for pos, n in dele.items():
         n_cov = int(cov[pos])
         need = p.polish_homopolymer_frac if _hp(seq, pos, p) else p.polish_min_frac
         if n_cov >= p.polish_min_cov and n >= p.polish_min_cov and n / n_cov >= need:
-            edits.append((pos, "del", None)); ndel += 1
+            edits.append(Edit(pos, "del", None))
     for pos, c in ins.items():
         n_cov = int(min(cov[pos], cov[(pos - 1) % L]))
         s, n = c.most_common(1)[0]
@@ -99,7 +104,25 @@ def _round(seq: str, reads, p: Params, workdir=None) -> tuple:
         hp = len(set(s)) == 1 and _hp(seq, pos if seq[pos % L] == s[0] else pos - 1, p)
         need = p.polish_homopolymer_frac if hp else p.polish_min_frac
         if n_cov >= p.polish_min_cov and n >= p.polish_min_cov and n / max(n_cov, 1) >= need and n_all <= n_cov:
-            edits.append((pos, "ins", s)); nins += 1
+            edits.append(Edit(pos, "ins", s))
+    return edits, cov
+
+
+def vote_edits(seq: str, pafs, p: Params) -> list:
+    """list[Edit] of the majority-vote edits polish would make on seq (not applied). See vote_edits_cov."""
+    return vote_edits_cov(seq, pafs, p)[0]
+
+
+def _round(seq: str, reads, p: Params, workdir=None) -> tuple:
+    """One voting round. Returns (new_seq, stats dict)."""
+    L = len(seq)
+    rl = circ._reads_list(reads)
+    pad = circ.pad_for(rl, p)
+    pafs = circ.map_reads({"ref": circ.ext_seq(seq, pad)}, reads, p, workdir=workdir)["ref"]
+    edits, cov = vote_edits_cov(seq, pafs, p)
+    nsub = sum(e.kind == "sub" for e in edits)
+    ndel = sum(e.kind == "del" for e in edits)
+    nins = sum(e.kind == "ins" for e in edits)
     out = []
     byp: dict = defaultdict(list)
     for pos, k, v in edits:

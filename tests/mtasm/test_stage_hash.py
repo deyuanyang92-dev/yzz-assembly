@@ -32,7 +32,8 @@ MODULE_STAGES = {
     "core/copynum.py": ("core",), "core/model.py": ("core",), "contigs/screen.py": ("core",), "core/screen.py": ("core",), "contigs/load.py": ("core",),
     "contigs/graphout.py": ("core",), "pipeline.py": ("core",),
     "export/writer.py": (UNSTAGED,), "export/annot.py": (UNSTAGED,), "export/mitofinder.py": (UNSTAGED,),
-    "export/status.py": (UNSTAGED,), "cli.py": (UNSTAGED,), "table.py": (UNSTAGED,), "tools.py": (UNSTAGED,),
+    "export/status.py": (UNSTAGED,), "qc/geneqc.py": (UNSTAGED,),   # qc is not a cached stage
+    "cli.py": (UNSTAGED,), "table.py": (UNSTAGED,), "tools.py": (UNSTAGED,),
 }
 FUNC_STAGES = {("pipeline.py", "check"): ("recruit",), ("pipeline.py", "over_budget"): (UNSTAGED,)}
 

@@ -106,20 +106,29 @@ def numt_partial(r, circles: list, p: Params) -> bool:
     dmax = max((x.depth for x in circles), default=0.0)
     lo = min(min(h.start, h.end) for h in c.genes)
     hi = max(max(h.start, h.end) for h in c.genes)
-    sparse = _covered(c.genes) / c.length < p.numt_gene_frac
-    flank = max(lo, c.length - hi) >= p.numt_flank
+    known = r.depth > 0 and dmax > 0
+    if getattr(p, "numt_rule", "strict") != "r6" and getattr(r, "reason", "") == "linear_molecule":
+        return False                                    # strict: never over a linear_molecule diagnosis
+    return numt_like(_covered(c.genes) / c.length, max(lo, c.length - hi), r.depth / dmax if known else None, p, length=c.length)
+
+
+def numt_like(gene_frac: float, flank: int, depth_ratio: float | None, p: Params | None = None, length: int = 0) -> bool:
+    """Pure NUMT rule shared by numt_partial (R6 / R7 H2) and mtasm qc (DESIGN_asmqc 5.1).
+    gene_frac: gene-covered fraction of the sequence; flank: longest gene-free flank (bp); depth_ratio: depth / deepest circle's depth,
+    None = unknown (no reads / no GFA depth); length: sequence length (strict rule only: longer than max_mt_len counts as nuclear context).
+    numt_rule == "r6": depth_ratio >= NUMT_DEPTH_FRAC vetoes (unknown never vetoes); then sparse OR long flank.
+    numt_rule == "strict" (default): depth_ratio known and < NUMT_DEPTH_FRAC, AND sparse (gene_frac < numt_gene_frac), AND (flank >= numt_flank
+    or length > max_mt_len)."""
+    p = p or Params()
+    sparse = gene_frac < p.numt_gene_frac
+    long_flank = flank >= p.numt_flank
     if getattr(p, "numt_rule", "strict") == "r6":
-        if r.depth > 0 and dmax > 0 and r.depth >= NUMT_DEPTH_FRAC * dmax:
+        if depth_ratio is not None and depth_ratio >= NUMT_DEPTH_FRAC:
             return False
-        return sparse or flank
-    # R7 H2 strict: an ambiguous low-copy mt piece (linear chromosome, unclosed minicircle) stays partial. Exclusion needs
-    # known depth on both sides, a read-supported linear end diagnosis absent, sparse genes AND nuclear context (a gene-free
-    # flank >= numt_flank, or longer than any mt molecule).
-    if not (r.depth > 0 and dmax > 0 and r.depth < NUMT_DEPTH_FRAC * dmax):
+        return sparse or long_flank
+    if not (depth_ratio is not None and depth_ratio < NUMT_DEPTH_FRAC):
         return False
-    if getattr(r, "reason", "") == "linear_molecule":
-        return False
-    return sparse and (flank or c.length > p.max_mt_len)
+    return sparse and (long_flank or length > p.max_mt_len)
 
 
 def decide(rs: RepliconSet, p: Params | None = None, has_reads: bool = True, terminal: str | None = None) -> Decision:
