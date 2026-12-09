@@ -10,7 +10,7 @@ from mtasm.config import Params
 from mtasm.core import arbitrate as arb
 from mtasm.io.fastx import revcomp
 from mtasm.model import PathCand
-from mtasm.reads import ec
+from mtasm.reads import ec, recruit
 from mtasm.sdbg import graph as sg
 
 
@@ -56,6 +56,63 @@ def test_ec_dropped_reads_or_bases_falls_back_to_raw(tmp_path, monkeypatch):
     monkeypatch.setattr(tools, "run", dropped_bases)
     got, info = ec.correct(raw, Params(ec_min_keep_frac=0.9), tmp_path / "drop_bases")
     assert got is None and info == {"ec_skipped": "dropped_reads:10/10"}
+
+
+def test_ec_reused_workdir_cannot_resume_stale_reads(tmp_path, monkeypatch):
+    first, second = tmp_path / "first.fq", tmp_path / "second.fq"
+    first.write_text("@first\nAAAA\n+\nIIII\n")
+    second.write_text("@second\nCCCC\n+\nIIII\n")
+    monkeypatch.setattr(tools, "find", lambda _name: "/fake/hifiasm")
+
+    def resume_prone_hifiasm(cmd, **_kw):
+        prefix = Path(cmd[cmd.index("-o") + 1])
+        cache = Path(str(prefix) + ".ec.bin")
+        fa = Path(str(prefix) + ".ec.fa")
+        if not cache.exists():
+            name = Path(cmd[-1]).read_text().splitlines()[0][1:]
+            cache.write_text(name)
+        name = cache.read_text()
+        fa.write_text(f">{name}\nAAAA\n")
+
+    monkeypatch.setattr(tools, "run", resume_prone_hifiasm)
+    p = Params(ec_min_reads=1)
+    wd = tmp_path / "ec"
+    assert [r.name for r in ec.read_fastx(ec.correct(first, p, wd)[0])] == ["first"]
+    assert [r.name for r in ec.read_fastx(ec.correct(second, p, wd)[0])] == ["second"]
+
+
+def test_local_normalise_caps_end_depth_separately():
+    p = replace(Params(), max_depth=1, target_depth=30, norm_end_keep=2000)
+    ids, hits = {}, {}
+    for zone, start, n in (("left", 0, 506), ("mid", 7500, 506), ("right", 15_000, 506)):
+        for i in range(n):
+            name = f"{zone}{i}"
+            ids[name] = 15_000
+            hits[name] = [("bait", start, min(16_000, start + 1000), 16_000)]
+    kept, _depth, subsampled, ends = recruit.normalise(ids, 16_000, p, hits)
+    counts = {z: sum(name.startswith(z) for name in kept) for z in ("left", "mid", "right")}
+    assert subsampled and ends == {"left": 506.0, "right": 506.0}
+    assert 45 <= counts["left"] <= 75 and 45 <= counts["right"] <= 75
+    assert 20 <= counts["mid"] <= 40
+
+
+def test_recruit_more_maps_old_reads_before_local_normalise(tmp_path, monkeypatch):
+    old, new, bait = tmp_path / "old.fq", tmp_path / "new.fq", tmp_path / "bait.fa"
+    old.write_text("".join(f"@old{i}\n{'A' * 100}\n+\n{'I' * 100}\n" for i in range(10)))
+    new.write_text("".join(f"@new{i}\n{'C' * 100}\n+\n{'I' * 100}\n" for i in range(100)))
+    bait.write_text(">bait\n" + "A" * 1000 + "\n")
+
+    def mapped(_bait, reads, _p, _wd):
+        names = [r.name for r in recruit.read_fastx(reads)]
+        at_end = str(reads) == str(old)
+        start, end = (0, 500) if at_end else (400, 500)
+        return ({n: 100 for n in names}, {n: [("bait", start, end, 1000)] for n in names})
+
+    monkeypatch.setattr(recruit, "recruit_ids", mapped)
+    p = replace(Params(), max_depth=1, target_depth=5, norm_end_keep=200, norm_end_cap_mult=2)
+    res = recruit.recruit_more(new, [bait], old, 1000, p, tmp_path / "work")
+    names = {r.name for r in recruit.read_fastx(res.rec_fq)}
+    assert {f"old{i}" for i in range(10)} <= names
 
 
 def test_all_vetoed_arbitration_uses_legacy_sdbg_decision(tmp_path, monkeypatch):
@@ -127,3 +184,33 @@ def test_arbitration_preserves_source_order_with_similar_spans(tmp_path, monkeyp
     ordered, table = _arbitrate_spans(tmp_path / "near", monkeypatch, 40, 45)
     assert [c.id for c in ordered] == ["seed", "sdbg"]
     assert {r["id"]: r["span_ratio"] for r in table} == {"seed": 0.889, "sdbg": 1.0}
+
+
+def test_try_ordered_never_uses_vetoed_circular_fallback():
+    linear = PathCand(id="linear", kind="linear")
+    vetoed = PathCand(id="vetoed", kind="ring")
+    vetoed._arb_veto = True
+
+    def build(c):
+        verdict = "circle" if c is vetoed else "partial"
+        return c.id, SimpleNamespace(mt_circles=[SimpleNamespace(verdict=verdict)], mt_partial=[])
+
+    value, _dec, idx = arb.try_ordered([linear, vetoed], build, Params())
+    assert (value, idx) == ("linear", 0)
+
+
+def test_span_demotion_never_penalises_linear_candidate(tmp_path, monkeypatch):
+    circle = PathCand(id="circle", seq="A" * 1000, length=1000, kind="ring", source="sdbg")
+    linear = PathCand(id="linear", seq="C" * 1000, length=1000, kind="linear", source="seed")
+    metrics = {
+        "circle": arb.Metric(id="circle", source="sdbg", length=1000, span=3, circular=True,
+                             consist=1, pcg=8, seq=circle.seq),
+        "linear": arb.Metric(id="linear", source="seed", length=1000, span=0, circular=False,
+                             consist=1, pcg=13, seq=linear.seq),
+    }
+    monkeypatch.setattr(arb, "gather", lambda *_a: ([circle, linear], []))
+    monkeypatch.setattr(arb, "_close", lambda c, *_a: c)
+    monkeypatch.setattr(arb, "evaluate", lambda c, *_a: metrics[c.id])
+    monkeypatch.setattr(arb, "_genes", lambda *_a: None)
+    ordered, _table = arb.arbitrate([], "unused", {}, Params(screen_min=1), tmp_path)
+    assert [c.id for c in ordered] == ["linear", "circle"]

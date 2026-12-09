@@ -1,6 +1,7 @@
 """Read self-correction used exclusively as input to the sDBG assembler."""
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 from mtasm import tools
@@ -28,6 +29,10 @@ def correct(rec_fq, p: Params, wd) -> tuple[Path | None, dict]:
     if not tools.has("hifiasm"):
         return None, {"ec_skipped": "hifiasm_missing"}
     wd = Path(wd)
+    # hifiasm resumes from <prefix>.ec.bin.  Escalation deliberately reuses
+    # this directory with a different read set, so a correction call must
+    # always start from an empty work directory.
+    shutil.rmtree(wd, ignore_errors=True)
     wd.mkdir(parents=True, exist_ok=True)
     prefix = wd / "ec"
     try:

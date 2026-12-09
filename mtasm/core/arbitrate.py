@@ -29,6 +29,7 @@ class Metric:
     consist: float = 0.0
     edits_kb: float = 0.0
     pcg: int = 0
+    demote: int = 0
     frame_warn: list = field(default_factory=list)
     foreign: bool = False
     veto: list = field(default_factory=list)
@@ -62,7 +63,7 @@ def rank_key(m, p: Params):
         src = SRC_ORDER.index(source)
     except ValueError:
         src = len(SRC_ORDER)
-    return (not bool(_get(m, "veto", [])), _get(m, "pcg", 0),
+    return (not bool(_get(m, "veto", [])), _get(m, "pcg", 0), -_get(m, "demote", 0),
             -len(_get(m, "frame_warn", []) or []),
             min(_get(m, "span", 0), p.arb_span_cap),
             round(_get(m, "consist", 0.0), 2),
@@ -230,7 +231,7 @@ def _genes(metrics: list[Metric], p: Params, wd: Path) -> None:
 
 def _write_table(table: list[dict], path: Path) -> None:
     cols = ("rank", "source", "id", "kind", "length", "span", "span_ratio", "clipped", "zero_win",
-            "consist", "edits_kb", "pcg", "frame_warn", "foreign", "veto")
+            "consist", "edits_kb", "pcg", "demote", "frame_warn", "foreign", "veto")
     with open(path, "w") as fh:
         fh.write("\t".join(cols) + "\n")
         for row in table:
@@ -259,13 +260,13 @@ def arbitrate(cands: list, rec_fq, seed_info, p: Params, wd) -> tuple[list, list
         m.veto = veto(m, p)
     # Uncapped span support is a coarse confidence tier before the existing
     # rank.  Within the >=50% tier all historical ordering remains unchanged.
-    non_vetoed = [m for m in metrics if not m.veto]
+    non_vetoed = [m for m in metrics if not m.veto and m.circular]
     smax = max((_get(m, "span", 0) for m in non_vetoed), default=0)
+    for m in metrics:
+        m.demote = int(bool(m.circular and not m.veto and smax and m.span < 0.5 * smax))
 
     def order_key(m):
-        key = rank_key(m, p)
-        span_ok = True if m.veto or not smax else _get(m, "span", 0) >= 0.5 * smax
-        return (key[0], span_ok, *key[1:])
+        return rank_key(m, p)
 
     order = sorted(range(len(metrics)), key=lambda i: order_key(metrics[i]), reverse=True)
     ordered = []
@@ -273,6 +274,9 @@ def arbitrate(cands: list, rec_fq, seed_info, p: Params, wd) -> tuple[list, list
     for rank, i in enumerate(order, 1):
         m, c = metrics[i], closed[i]
         c.seq, c.length = m.seq, len(m.seq)
+        # try_ordered receives candidates but not the evidence table.  Carry
+        # admissibility privately without changing PathCand's serialized API.
+        c._arb_veto = bool(m.veto)
         ordered.append(c)
         row = dataclasses.asdict(m)
         row.pop("seq", None)
@@ -298,8 +302,10 @@ def try_ordered(ordered: list, build, p: Params):
     evidence, as required by D-arb.  Kept separate for a cheap unit test.
     """
     first = None
-    for i, c in enumerate(ordered[:max(1, p.arb_max_tries)]):
-        if i and not paths.e1_of(c):
+    admissible = [(i, c) for i, c in enumerate(ordered)
+                  if not _get(c, "_arb_veto", False) and not _get(c, "veto", [])]
+    for attempt, (i, c) in enumerate(admissible[:max(1, p.arb_max_tries)]):
+        if attempt and not paths.e1_of(c):
             continue
         value, dec = build(c)
         if first is None:

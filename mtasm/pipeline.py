@@ -351,6 +351,18 @@ def _core(run: Run, reads: str, assembler: str, comps_cache: dict, outjson: Path
             if rs is None:
                 rs = paths.RepliconSet(unresolved=list(unres))
                 dec = dc.decide(rs, p, has_reads=True, terminal="not_found")
+            elif chosen >= 0:
+                main = ordered[chosen]
+                extra_sdbg = [c for i, c in enumerate(ordered)
+                              if i != chosen and c.source == "sdbg" and not getattr(c, "_arb_veto", False)
+                              and not getattr(c, "veto", [])]
+                if extra_sdbg:
+                    # Arbitration chooses the primary molecule.  Species may
+                    # still have several distinct circles, so let the existing
+                    # replicon containment/rotation logic retain genuine sDBG
+                    # extras and discard duplicate representations.
+                    rs = paths.replicons([main, *extra_sdbg], reads, p, workdir=wd, unresolved=unres)
+                    dec = dc.decide(rs, p, has_reads=True, foreign_probe=_foreign_probe(p, wd))
         missing = sorted({x for row in table for x in row.get("arb_source_missing", [])})
         arb_info = {"winner": ordered[chosen].id if ordered and chosen >= 0 else None,
                     "winner_rank": chosen + 1 if chosen >= 0 else None, "candidates": table}

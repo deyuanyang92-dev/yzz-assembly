@@ -74,7 +74,7 @@ def normalise(ids: dict, nonredundant: int, p: Params, hits=None, bait_linear: b
     """Return ``(kept, depth_before, subsampled, end_depth_raw)``.
 
     ``hits is None`` and ``norm_mode=global`` deliberately use the exact
-    legacy global hash selection.  Local mode preserves linear bait ends and
+    legacy global hash selection.  Local mode caps linear bait ends and
     thins each other read by the least-covered 100-bp window it traverses.
     """
     tot = sum(ids.values())
@@ -94,8 +94,18 @@ def normalise(ids: dict, nonredundant: int, p: Params, hits=None, bait_linear: b
             if keep(name, p.seed, frac, salt="norm"):
                 kept[name] = length
             continue
-        if bait_linear and any(s < p.norm_end_keep or tlen - e < p.norm_end_keep for _, s, e, tlen in alns):
-            kept[name] = length
+        end_depths = []
+        if bait_linear:
+            for _t, s, e, tlen in alns:
+                if s < p.norm_end_keep:
+                    end_depths.append(ends["left"])
+                if tlen - e < p.norm_end_keep:
+                    end_depths.append(ends["right"])
+        if end_depths:
+            cap = p.norm_end_cap_mult * p.target_depth
+            end_frac = min(1.0, cap / max(1.0, max(end_depths)))
+            if keep(name, p.seed, end_frac, salt="norm"):
+                kept[name] = length
             continue
         minima = []
         for t, s, e, _ in alns:
@@ -325,10 +335,17 @@ def recruit_more(new_reads, baits: list, old_rec_fq, nonredundant: int, p: Param
         d = wd / f"bait{i}"
         d.mkdir(parents=True, exist_ok=True)
         with prof.seg("recruit.minimap2_filter"):
-            new, bhits = recruit_ids(b, new_reads, p, d)
+            new_dir, old_dir = d / "new", d / "old"
+            new_dir.mkdir(parents=True, exist_ok=True)
+            old_dir.mkdir(parents=True, exist_ok=True)
+            new, bhits = recruit_ids(b, new_reads, p, new_dir)
+            _old, old_hits = recruit_ids(b, old_rec_fq, p, old_dir)
             for k, v in new.items():
                 if k not in got:
                     fresh[k] = v
+            for k, v in old_hits.items():
+                if k in got:
+                    hits.setdefault(k, []).extend(v)
             for k, v in bhits.items():
                 hits.setdefault(k, []).extend(v)
     got.update(fresh)

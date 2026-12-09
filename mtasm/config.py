@@ -23,6 +23,7 @@ class Params:
     min_depth: float = 5.0
     norm_mode: str = "local"              # local = bait-window depth; global = legacy whole-bait fraction
     norm_end_keep: int = 2000              # local mode: preserve reads touching this much of a linear bait end
+    norm_end_cap_mult: float = 2.0          # local mode: cap retained depth at each linear bait end
     norm_window: int = 100
     norm_end_depth_window: int = 500
     # P1 auto escalation (PLAN_beat_himt 8.2, R2): a sampled run (frac < 1) resamples the SAME fixed-seed hash sample at escalate_mult x the size
@@ -334,7 +335,7 @@ STAGE_OWN_FIELDS: dict = {
         # reads/recruit.py
         "map_preset", "recruit_w", "recruit_rounds", "recruit_min_block", "recruit_min_identity", "recruit_cover_frac",
         "recruit_end_slack", "recruit_short_frac", "max_depth", "target_depth", "min_depth",
-        "norm_mode", "norm_end_keep", "norm_window", "norm_end_depth_window",
+        "norm_mode", "norm_end_keep", "norm_end_cap_mult", "norm_window", "norm_end_depth_window",
         # P1 escalation (pipeline.run_reads, reads/recruit.py recruit_more)
         "escalate_depth", "escalate_pre_depth", "escalate_mult", "escalate_steps", "max_input_bases_cap", "syncasm_escalate_max_bases",
         # early-stop check: a closed ring >= screen_min in the sDBG of the recruited reads; else next bait from candidates
