@@ -6,9 +6,9 @@ import os
 import pytest
 
 # Modules that error/fail when the data is absent (taken from a bare run, see docs/ADVERSARIAL_R2_stepB.md).
-NEEDS_BENCH = {"test_genes_taxon", "test_graph", "test_s4_fix", "test_s5_thread", "test_s6_replicons",
+NEEDS_BENCH = {"test_linear_itr_mt", "test_genes_taxon", "test_graph", "test_s4_fix", "test_s5_thread", "test_s6_replicons",
                "test_s7", "test_s8_reads", "test_simulate", "test_s9_export", "test_gfa_export", "test_r4_e2e"}
-NEEDS_DB = {"test_genes_taxon", "test_golden_s8", "test_s6_proto2", "test_s6_replicons", "test_s7",
+NEEDS_DB = {"test_linear_itr_mt", "test_genes_taxon", "test_golden_s8", "test_s6_proto2", "test_s6_replicons", "test_s7",
             "test_s8_reads", "test_s9_export", "test_gfa_export", "test_r4_e2e"}
 
 

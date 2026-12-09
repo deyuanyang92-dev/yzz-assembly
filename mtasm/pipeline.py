@@ -212,6 +212,11 @@ def _tool_versions() -> dict:
     return {n: tools.version(n) for n in ("syncasm", "minimap2", "diamond")}
 
 
+def _is_linear(r) -> bool:
+    """A linear molecule (P2): its ends are the ITR, so the sequence must not be rotated to the COX1 start."""
+    return getattr(r, "reason", "") == "linear_molecule" or getattr(getattr(r, "best", None), "kind", "") == "linear"
+
+
 def _gc(d: dict) -> str:
     if not d:
         return "pcg0/13,rrna0/2"
@@ -286,7 +291,7 @@ def _core(run: Run, reads: str, assembler: str, comps_cache: dict, outjson: Path
             with prof.seg("core.polish"):
                 seq, st = pl.polish(r.best.seq, reads, p, wd)
             with prof.seg("core.canon"):
-                cr = cn.canon(seq, p, wd)
+                cr = cn.CanonResult(seq=seq) if _is_linear(r) else cn.canon(seq, p, wd)   # linear molecule: ends are the ITR, never rotate
             r.best.seq, r.best.length = cr.seq, len(cr.seq)
             r.canon = cr.canon
             finals.append((len(cr.seq), st.get("changes", 0) > 0))
@@ -651,7 +656,7 @@ def _core_graph(run: Run, g, contigs: dict | None, reads, outjson: Path, utg_src
         with prof.seg("core.polish"):
             seq, st = pl.polish(r.best.seq, reads, p, wd)      # reads None: no-op
         with prof.seg("core.canon"):
-            cr = cn.canon(seq, p, wd)
+            cr = cn.CanonResult(seq=seq) if _is_linear(r) else cn.canon(seq, p, wd)   # linear molecule: never rotate
         r.best.seq, r.best.length = cr.seq, len(cr.seq)
         r.canon = cr.canon
         finals.append((len(cr.seq), st.get("changes", 0) > 0))
