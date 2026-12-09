@@ -177,15 +177,21 @@ def _outlier_filter(pafs: list, p: Params) -> list:
     return [a for a, x in zip(pafs, d) if x <= cut]
 
 
-def _guard_ok(old_pafs: list, new_seq: str, reads_l: list, pad: int, p: Params, workdir=None) -> bool:
-    """R2 evidence guard: map the reads of old_pafs to new_seq; the round is kept only when the weighted agreement is >= that of the old
-    sequence (the alignments the votes were taken from)."""
+def _guard_ok(old_seq: str, new_seq: str, old_pafs: list, reads_l: list, pad: int, p: Params, workdir=None) -> bool:
+    """R2 evidence guard (same basis both sides): the reads used this round (qnames of old_pafs) are mapped separately to the old and the new
+    sequence, both alignment sets get the same outlier filter, and the round is kept only when the weighted agreement of the new is >= the
+    old one. Rejected too when the new sequence has no alignment, or its total aligned length is < 0.95 x that of the old sequence."""
     names = {a.qname for a in old_pafs}
     sub = [(n, s) for n, s in reads_l if n in names]
     if not sub:
         return True
-    new = circ.map_reads({"ref": circ.ext_seq(new_seq, pad)}, sub, p, workdir=workdir)["ref"]
-    return _agreement(new) >= _agreement(old_pafs)
+    old = _outlier_filter(circ.map_reads({"ref": circ.ext_seq(old_seq, pad)}, sub, p, workdir=workdir)["ref"], p)
+    new = _outlier_filter(circ.map_reads({"ref": circ.ext_seq(new_seq, pad)}, sub, p, workdir=workdir)["ref"], p)
+    if not new:
+        return False
+    if sum(a.alen for a in new) < 0.95 * sum(a.alen for a in old):
+        return False
+    return _agreement(new) >= _agreement(old)
 
 
 PRIO_CIRCLE, PRIO_LINEAR, PRIO_PARTIAL, PRIO_FOREIGN = 0, 1, 2, 3
@@ -281,7 +287,7 @@ def polish_all(seqs: dict, reads, p: Params | None = None, workdir=None, extra: 
                 s["mean_depth"] = st["mean_depth"]
                 active.discard(k)
                 continue
-            if not _guard_ok(pafs, new, rl, pad, p, workdir):
+            if not _guard_ok(cur[k], new, pafs, rl, pad, p, workdir):
                 s["suspect"] = True
                 s.setdefault("suspect_rounds", []).append(rnd)
                 s["rejected_changes"] = s.get("rejected_changes", 0) + st["changes"]
@@ -312,7 +318,7 @@ def polish(seq: str, reads, p: Params | None = None, workdir=None) -> tuple:
             stats["no_reads"] = True
             break
         new, st = _vote_round(seq, pafs, p)
-        if st["changes"] and not _guard_ok(pafs, new, rl, pad, p, workdir):
+        if st["changes"] and not _guard_ok(seq, new, pafs, rl, pad, p, workdir):
             stats["suspect"] = True
             stats.setdefault("suspect_rounds", []).append(rnd)
             break

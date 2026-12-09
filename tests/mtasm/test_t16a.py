@@ -63,12 +63,12 @@ def test_polish_all_low_depth_haplotype_not_rewritten(tmp_path):
     fq = tmp_path / "r.fq"
     _fq(fq, reads)
     p = Params(threads=4)
-    old, _ = polish.polish(M, str(fq), p)                       # old behaviour: every read votes
+    old, ost = polish.polish(M, str(fq), p)                     # old behaviour: every read votes
     pol = polish.polish_all({"F": F, "M": M}, str(fq), p, tmp_path)
     assert pol["F"][0] == F
     assert pol["M"][0] == M                                      # the low-depth haplotype keeps its own bases
     assert not pol["M"][1].get("suspect")
-    assert old != M                                              # the pre-T16a polish (all reads vote) does rewrite M
+    assert old != M or ost.get("suspect")                        # the pre-T16a polish (all reads vote) rewrites M, or the same-basis guard now rejects it
 
 
 @pytest.mark.skipif(not HAS_MM, reason="minimap2")
@@ -280,6 +280,7 @@ def test_absent_taxon_climbs_to_library_ancestor(tmp_path, monkeypatch):
     _faa(tmp_path, ["Metazoa;Arthropoda;Chelicerata", "Metazoa;Annelida;Polychaeta"])
     monkeypatch.setenv("MTASM_DB", str(tmp_path))
     taxon._resolve.cache_clear()
+    monkeypatch.setattr(taxon, "MIN_ACC", 1)                              # one accession per lineage in this toy library
     monkeypatch.setattr(taxon, "_ancestors", lambda t: ["Paraneoptera", "Insecta", "Arthropoda", "Metazoa"] if t == "Psocodea" else [])
     assert taxon.resolve_taxon(Params(taxon="Psocodea")) == ("resolved", "Arthropoda")
     assert not taxon.absent_in_db(Params(taxon="Psocodea"))
@@ -336,3 +337,53 @@ def test_skip_reason(kw, exp):
              run=SimpleNamespace(over_budget=lambda: False))
     a.update(kw)
     assert pl._skip_reason(a["p"], a["info"], a["rec"], a["terminal"], a["assembler"], a["lvl"], a["run"]) == exp
+
+
+# ------------------------------------------------------------------ Opus review fixes (guard basis, coverage, thin ancestor)
+def _pf(q, alen, nm):
+    return SimpleNamespace(qname=q, alen=alen, nmatch=alen - nm, identity=1 - nm / alen, tags={"NM": nm})
+
+
+def _guard(monkeypatch, old, new):
+    calls = []
+
+    def fake_map(refs, reads, p, workdir=None, **k):
+        calls.append(list(refs.values())[0])
+        return {"ref": old if len(calls) == 1 else new}
+    monkeypatch.setattr(polish.circ, "map_reads", fake_map)
+    monkeypatch.setattr(polish.circ, "ext_seq", lambda s, pad: s)
+    ok = polish._guard_ok("OLDSEQ", "NEWSEQ", [_pf("r%d" % i, 1000, 5) for i in range(10)], [("r%d" % i, "A") for i in range(10)], 0, Params())
+    return ok, calls
+
+
+def test_guard_maps_same_reads_to_old_and_new(monkeypatch):
+    mk = lambda nm, n=10, al=1000: [_pf("r%d" % i, al, nm) for i in range(n)]
+    ok, calls = _guard(monkeypatch, mk(5), mk(5))
+    assert ok and calls == ["OLDSEQ", "NEWSEQ"]               # both sides are a fresh mapping of the same reads
+    assert _guard(monkeypatch, mk(5), mk(8))[0] is False       # worse agreement
+    assert _guard(monkeypatch, mk(5), mk(2))[0] is True
+
+
+def test_guard_same_filter_both_sides(monkeypatch):
+    base = [_pf("r%d" % i, 1000, 2) for i in range(20)]
+    out = [_pf("x", 1000, 80)]
+    # an outlier read on the old side only must not make the old look worse than the new (same filter on both)
+    assert _guard(monkeypatch, base + out, base)[0] is True
+    assert _guard(monkeypatch, base, base + out)[0] is True
+
+
+def test_guard_rejects_empty_or_short_new_alignment(monkeypatch):
+    mk = lambda al, n=10: [_pf("r%d" % i, al, 1) for i in range(n)]
+    assert _guard(monkeypatch, mk(1000), [])[0] is False
+    assert _guard(monkeypatch, mk(1000), mk(940))[0] is False      # < 0.95 x old aligned length
+    assert _guard(monkeypatch, mk(1000), [_pf("r%d" % i, 960, 0) for i in range(10)])[0] is True
+
+
+def test_taxon_no_ancestor_with_min_acc_is_absent(tmp_path, monkeypatch):
+    _faa(tmp_path, ["Metazoa;Arthropoda;Chelicerata", "Metazoa;Annelida;Polychaeta"])
+    monkeypatch.setenv("MTASM_DB", str(tmp_path))
+    taxon._resolve.cache_clear()
+    monkeypatch.setattr(taxon, "MIN_ACC", 10**6)
+    monkeypatch.setattr(taxon, "_ancestors", lambda t: ["Insecta", "Arthropoda", "Metazoa"])
+    assert taxon.resolve_taxon(Params(taxon="Psocodea")) == ("absent", "Psocodea")
+    assert taxon.taxon_warnings(Params(taxon="Psocodea")) == ["taxon_absent_in_db"]

@@ -84,13 +84,11 @@ def _resolve(taxon: str, faa: str) -> tuple:
     if taxon.lower() in toks:
         return "present", taxon
     acc = _accessions(faa)
-    first = None
     for anc in _ancestors(taxon):
         if anc.lower() in toks:
-            first = first or anc
             if len(acc.get(anc.lower(), ())) >= MIN_ACC:     # an ancestor with a few accessions would call a true relative foreign (qc MED-4)
                 return "resolved", anc
-    return ("resolved", first) if first else ("absent", taxon)
+    return "absent", taxon        # no ancestor with >= MIN_ACC accessions: neutral vote (taxon_absent_in_db), never a thin ancestor
 
 
 def resolve_taxon(p: Params, taxon: str | None = None) -> tuple:
