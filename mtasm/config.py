@@ -44,6 +44,12 @@ class Params:
     recruit_end_slack: int = 200
     recruit_w: int = 50                     # minimap2 -w for the recruit pass (DESIGN 5.2)
     recruit_short_frac: float = 0.8         # short-seed rule: aligned block >= min(recruit_min_block, frac * seed length)
+    # LC2 (t16d) read-walking: when the next sDBG bait does not grow (<= recruit_walk_ratio x the current bait) or the
+    # recruit depth is < recruit_walk_depth, the next bait is the seed bait + the recruited reads; repeated until no new
+    # read, at most recruit_walk_rounds rounds in total (0 = off, the legacy sDBG-only growth).
+    recruit_walk_rounds: int = 6
+    recruit_walk_ratio: float = 1.2
+    recruit_walk_depth: float = 8.0
 
     # --- S8 front end: sample / seed ---
     size_probe_bytes: int = 64 * 1024 * 1024    # first N bytes (uncompressed) used to extrapolate the input size
@@ -107,6 +113,13 @@ class Params:
     arb_consist_min: float = 0.90
     arb_span_cap: int = 5
     arb_max_tries: int = 3
+    # LC3 (t16d): recruit depth < arb_meta_depth -> extra candidate source "flyem" (flye --meta --min-overlap 1000); 0 = off
+    arb_meta_depth: float = 8.0
+    # LC5 (t16d): an indel (<= arb_indel_max bp) where candidates differ, spanned by >= arb_indel_min_span reads of which
+    # < arb_indel_support agree with the candidate, counts against it (rank after PCG / demote); arb_indel_min_span 0 = off
+    arb_indel_max: int = 20
+    arb_indel_min_span: int = 3
+    arb_indel_support: float = 0.5
     # L6 extra replicons: an extra non-vetoed sDBG candidate is dropped as a copy of the main (rotation / reverse
     # complement / EC-vs-raw near-identical version) when >= extra_dup_contain of its canonical k-mers (k = extra_dup_k,
     # min of forward / reverse complement) occur in main + already accepted extras.  k = 15 (not 31): a 1 % point-mutant
@@ -342,6 +355,7 @@ STAGE_OWN_FIELDS: dict = {
         # reads/recruit.py
         "map_preset", "recruit_w", "recruit_rounds", "recruit_min_block", "recruit_min_identity", "recruit_cover_frac",
         "recruit_end_slack", "recruit_short_frac", "max_depth", "target_depth", "min_depth",
+        "recruit_walk_rounds", "recruit_walk_ratio", "recruit_walk_depth",
         "norm_mode", "norm_end_keep", "norm_end_cap_mult", "norm_window", "norm_end_depth_window",
         # P1 escalation (pipeline.run_reads, reads/recruit.py recruit_more)
         "escalate_depth", "escalate_pre_depth", "escalate_mult", "escalate_steps", "max_input_bases_cap", "syncasm_escalate_max_bases",
@@ -395,7 +409,8 @@ STAGE_OWN_FIELDS: dict = {
 # honest when new callers are added.
 STAGE_OWN_FIELDS["core"] = STAGE_OWN_FIELDS["core"] | frozenset({
     "sdbg_ec", "ec_min_reads", "ec_min_keep_frac", "arb_sources", "arb_span_min",
-    "arb_consist_min", "arb_span_cap", "arb_max_tries", "extra_dup_k", "extra_dup_contain"})
+    "arb_consist_min", "arb_span_cap", "arb_max_tries", "extra_dup_k", "extra_dup_contain",
+    "arb_meta_depth", "arb_indel_max", "arb_indel_min_span", "arb_indel_support"})
 
 # Fields in no stage hash, with the reason they cannot change a cached stage's result.
 NO_RESULT_FIELDS: dict = {

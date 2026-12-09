@@ -11,9 +11,11 @@ import numpy as np
 from mtasm.config import Params
 from mtasm.core import circ, paths, polish as pl
 from mtasm.io.fastx import read_fastx, revcomp, write_fasta
+from mtasm.io.paf import parse_cs
 from mtasm.model import PathCand
 
-SRC_ORDER = ("seed", "sdbg", "flye")
+SRC_ORDER = ("seed", "sdbg", "flye", "flyem")       # flyem: LC3 low-depth flye --meta source (never in arb_sources; gated by depth)
+FLYE_META_ARGS = ("--meta", "--min-overlap", "1000")
 
 
 @dataclass
@@ -31,6 +33,7 @@ class Metric:
     pcg: int = 0
     demote: int = 0
     frame_warn: list = field(default_factory=list)
+    indel_bad: int = 0          # LC5: candidate-specific indel sites agreed by < arb_indel_support of the spanning reads
     foreign: bool = False
     veto: list = field(default_factory=list)
     seq: str = ""
@@ -63,7 +66,7 @@ def rank_key(m, p: Params):
         src = SRC_ORDER.index(source)
     except ValueError:
         src = len(SRC_ORDER)
-    return (not bool(_get(m, "veto", [])), _get(m, "pcg", 0), -_get(m, "demote", 0),
+    return (not bool(_get(m, "veto", [])), _get(m, "pcg", 0), -_get(m, "demote", 0), -_get(m, "indel_bad", 0),
             -len(_get(m, "frame_warn", []) or []),
             min(_get(m, "span", 0), p.arb_span_cap),
             round(_get(m, "consist", 0.0), 2),
@@ -147,17 +150,146 @@ def evaluate(c: PathCand, raw_reads, p: Params, wd) -> Metric:
     wins = cov[:(L // 100) * 100].reshape(-1, 100).min(axis=1) if L >= 100 else cov
     full = sum(a.qcov >= .95 for a in pf)
     edits = pl.vote_edits_cov(seq, pf, p)[0]
-    return Metric(id=c.id, source=c.source, length=L, circular=circular, kind=c.kind,
-                  span=js["span"], clipped=js["clipped"], zero_win=int((wins == 0).sum()),
-                  consist=full / max(1, len(pf)), edits_kb=len(edits) / max(1, L) * 1000, seq=seq)
+    m = Metric(id=c.id, source=c.source, length=L, circular=circular, kind=c.kind,
+               span=js["span"], clipped=js["clipped"], zero_win=int((wins == 0).sum()),
+               consist=full / max(1, len(pf)), edits_kb=len(edits) / max(1, L) * 1000, seq=seq)
+    m._reads = _read_indels(pf)                  # LC5 (private: not a dataclass field, never serialised)
+    return m
+
+
+# ------------------------------------------------------------------------------------------------ LC5 indel support
+def _cs_indels(a):
+    """(target position, op, sequence) of every indel in a's cs string; op '-' = target bases absent from the query,
+    '+' = query bases inserted before the target position."""
+    t = a.tstart
+    for op, arg in parse_cs(a.tags.get("cs", "")):
+        if op == ":":
+            t += arg
+        elif op == "=":
+            t += len(arg)
+        elif op == "*":
+            t += 1
+        elif op == "-":
+            yield t, "-", arg
+            t += len(arg)
+        elif op == "+":
+            yield t, "+", arg
+
+
+def _read_indels(pf) -> list:
+    """[(tstart, tend, sorted indel positions)] of the reads mapped to one candidate (a '-' covers its deleted range)."""
+    out = []
+    for a in pf:
+        if "cs" not in a.tags:
+            continue
+        pos = []
+        for t, op, s in _cs_indels(a):
+            pos.append((t, t + len(s) if op == "-" else t))
+        out.append((a.tstart, a.tend, pos))
+    return out
+
+
+def _site_window(x: str, t: int, op: str, s: str, pad: int = 2) -> tuple:
+    """Window on x around an indel of s at t: the period-len(s) run containing it (a homopolymer for 1 bp), +- pad."""
+    k = len(s)
+    if op == "-":
+        v, i, j = x, t, t + k
+    else:
+        v, i, j = x[:t] + s + x[t:], t, t + k
+    while i > 0 and i - 1 + k < len(v) and v[i - 1] == v[i - 1 + k]:
+        i -= 1
+    while j < len(v) and v[j] == v[j - k]:
+        j += 1
+    if op == "+":
+        j -= k
+    return max(0, i - pad), min(len(x), j + pad)
+
+
+def _support(reads: list, lo: int, hi: int, L: int, circular: bool) -> tuple:
+    """(spanning reads, reads with no indel inside [lo, hi)) on one candidate; circular refs are ext_seq (offset L)."""
+    span = agree = 0
+    for ts, te, pos in reads:
+        for o in (range(0, max(te, hi) + 1, L) if circular and L > 0 else (0,)):
+            if ts <= lo + o and te >= hi + o:
+                span += 1
+                if not any(a < hi + o and b >= lo + o for a, b in pos):
+                    agree += 1
+                break
+    return span, agree
+
+
+def indel_support(metrics: list, p: Params, wd) -> dict:
+    """LC5: for every ordered pair (X, Y) of non-junk candidates, map Y to X (asm5, cs) and test each X-specific indel
+    (<= arb_indel_max bp) against X's own read alignments.  A site counts against X when >= arb_indel_min_span reads span
+    its window and < arb_indel_support of them agree with X (no read indel inside the window).
+    Returns {id: [{"pos", "op", "seq", "span", "agree"}]} of the failing sites; sets m.indel_bad."""
+    out: dict = {}
+    if p.arb_indel_min_span <= 0:
+        return out
+    pool = [m for m in metrics if getattr(m, "_reads", None) is not None and m.seq and "junk" not in (m.veto or [])]
+    if len(pool) < 2:
+        return out
+    wd = Path(wd)
+    wd.mkdir(parents=True, exist_ok=True)
+    for x in pool:
+        others = [(y.id, y.seq) for y in pool if y is not x]
+        pafs = circ.map_reads({x.id: x.seq}, others, p, preset="asm5", workdir=wd)[x.id]
+        sites = {}
+        for a in pafs:
+            if a.alen < 1000 or a.nmatch < 0.95 * a.alen:
+                continue                       # not the same molecule
+            for t, op, s in _cs_indels(a):
+                if len(s) > p.arb_indel_max:
+                    continue
+                lo, hi = _site_window(x.seq, t, op, s)
+                sites.setdefault((lo, hi), (t, op, s))
+        bad = []
+        L = len(x.seq)
+        for (lo, hi), (t, op, s) in sorted(sites.items())[:500]:
+            span, agree = _support(x._reads, lo, hi, L, x.circular)
+            if span >= p.arb_indel_min_span and agree < p.arb_indel_support * span:
+                bad.append({"pos": t, "op": op, "seq": s, "span": span, "agree": agree})
+        x.indel_bad = len(bad)
+        if bad:
+            out[x.id] = bad
+    return out
+
+
+def consensus_frameshift(table: list) -> list:
+    """LC5: PCGs with a frame warning in every admissible (non-vetoed) arbitration row: the reads support no candidate
+    with an intact frame, so the output carries the frameshift (status warning consensus_frameshift:<gene>)."""
+    rows = [r for r in table or [] if isinstance(r, dict) and "frame_warn" in r and not r.get("veto")]
+    if not rows:
+        return []
+    common = set(rows[0].get("frame_warn") or [])
+    for r in rows[1:]:
+        common &= set(r.get("frame_warn") or [])
+    return sorted(common)
 
 
 def _source_set(p: Params) -> list[str]:
     return list(dict.fromkeys(x.strip() for x in p.arb_sources.split(",") if x.strip() in SRC_ORDER))
 
 
-def gather(sdbg_cands: list, rec_fq, seed_info, p: Params, wd) -> tuple[list, list]:
-    """Collect enabled S/R/F sources; unavailable optional sources are reported, not fatal."""
+def _flye_circular(info) -> set:
+    """Contig names flye marks circular (assembly_info.txt column 4 'Y')."""
+    out = set()
+    try:
+        for line in open(info):
+            f = line.rstrip("\n").split("\t")
+            if line.startswith("#") or len(f) < 4:
+                continue
+            if f[3] == "Y":
+                out.add(f[0])
+    except OSError:
+        pass
+    return out
+
+
+def gather(sdbg_cands: list, rec_fq, seed_info, p: Params, wd, low_depth: bool = False) -> tuple[list, list]:
+    """Collect enabled S/R/F sources; unavailable optional sources are reported, not fatal.
+    low_depth (LC3): with "flye" enabled, also flye --meta --min-overlap 1000 (source "flyem"; its circular contigs are
+    kind "overlap", i.e. closed, as flye resolved the overlap)."""
     from mtasm import tools
     wd = Path(wd)
     wd.mkdir(parents=True, exist_ok=True)
@@ -191,6 +323,22 @@ def gather(sdbg_cands: list, rec_fq, seed_info, p: Params, wd) -> tuple[list, li
                             out.append(PathCand(id=f"flye_{r.name}", seq=r.seq, length=len(r.seq), kind="linear", source="flye"))
             except Exception:
                 missing.append("flye")
+        if low_depth and tools.find("flye") is not None:
+            try:
+                from mtasm.asm.flye import run_flye
+                fwd = wd / "flye_meta"
+                run_flye(rec_fq, p, fwd, extra=FLYE_META_ARGS)
+                fa = fwd / "assembly.fasta"
+                if fa.is_file():
+                    circular = _flye_circular(fwd / "assembly_info.txt")
+                    for r in read_fastx(fa):
+                        if len(r.seq) >= p.screen_min:
+                            out.append(PathCand(id=f"flyem_{r.name}", seq=r.seq, length=len(r.seq),
+                                                kind="overlap" if r.name in circular else "linear", source="flyem"))
+                else:
+                    missing.append("flyem")
+            except Exception:
+                missing.append("flyem")
     # IDs are keys in mapping/polish helpers and must be unique across tools.
     for i, c in enumerate(out):
         c.id = f"arb{i}_{c.source}_{c.id}"
@@ -231,7 +379,7 @@ def _genes(metrics: list[Metric], p: Params, wd: Path) -> None:
 
 def _write_table(table: list[dict], path: Path) -> None:
     cols = ("rank", "source", "id", "kind", "length", "span", "span_ratio", "clipped", "zero_win",
-            "consist", "edits_kb", "pcg", "demote", "frame_warn", "foreign", "veto")
+            "consist", "edits_kb", "pcg", "demote", "indel_bad", "frame_warn", "foreign", "veto")
     with open(path, "w") as fh:
         fh.write("\t".join(cols) + "\n")
         for row in table:
@@ -239,11 +387,12 @@ def _write_table(table: list[dict], path: Path) -> None:
                                else str(row.get(k, "")) for k in cols) + "\n")
 
 
-def arbitrate(cands: list, rec_fq, seed_info, p: Params, wd) -> tuple[list, list]:
+def arbitrate(cands: list, rec_fq, seed_info, p: Params, wd, low_depth: bool = False) -> tuple[list, list]:
     """Return candidates in best-first order and JSON/TSV-ready evidence rows."""
     wd = Path(wd)
     wd.mkdir(parents=True, exist_ok=True)
-    gathered, missing = gather(cands, rec_fq, seed_info, p, wd)
+    gargs = {"low_depth": True} if low_depth else {}          # keyword only when set (tests stub gather positionally)
+    gathered, missing = gather(cands, rec_fq, seed_info, p, wd, **gargs)
     sources = {c.source for c in gathered}
     if not gathered and cands:
         return cands, [{"legacy_sdbg_only": True, "arb_source_missing": missing}]
@@ -258,6 +407,10 @@ def arbitrate(cands: list, rec_fq, seed_info, p: Params, wd) -> tuple[list, list
     _genes(metrics, p, wd)
     for m in metrics:
         m.veto = veto(m, p)
+    try:
+        bad_sites = indel_support(metrics, p, wd / "indel")
+    except Exception as e:                       # evidence only: a mapping failure never stops the arbitration
+        bad_sites = {"error": str(e)[:200]}
     # Uncapped span support is a coarse confidence tier before the existing
     # rank.  Within the >=50% tier all historical ordering remains unchanged.
     non_vetoed = [m for m in metrics if not m.veto and m.circular]
@@ -286,6 +439,8 @@ def arbitrate(cands: list, rec_fq, seed_info, p: Params, wd) -> tuple[list, list
             row["winner"] = True
         if missing:
             row["arb_source_missing"] = missing
+        if m.id in bad_sites:
+            row["indel_sites"] = bad_sites[m.id][:20]
         table.append(row)
     _write_table(table, wd / "arb.tsv")
     return ordered, table
