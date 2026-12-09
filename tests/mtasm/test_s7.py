@@ -192,7 +192,7 @@ def test_decide_partial_reasons(kw, reason):
 def test_decide_linear_molecule_counts_as_complete():
     """PLAN 10.4 / T15a: linear_molecule is an end-to-end resolved main molecule (verdict linear_molecule, role mt); topology reported separately."""
     d = dc.decide(_set([], [_rep("l", circular="no", reason="linear_molecule")]), P)
-    assert d.status == "complete" and d.kind == "circles" and not d.mt_circles and d.reasons == []
+    assert d.status == "complete" and d.kind == "linear" and not d.mt_circles and d.reasons == []
     assert d.mt_partial[0].verdict == "linear_molecule" and d.mt_partial[0].role == "mt"
     d = dc.decide(_set([], [_rep("l", circular="no", reason="linear_molecule"), _rep("b", circular="no", reason="broken")]), P)
     assert d.status == "complete_with_partial" and d.kind == "circles+genes" and d.reasons == ["broken"]

@@ -27,6 +27,8 @@ class SeedResult:
     subset_frac: float = 1.0       # fraction of reads syncasm saw (syncasm_max_bases hash subset)
     subset_fallback: str = ""      # subset verdict (foreign_only | not_found) that triggered the full-read re-run
     foreign_ids: list = field(default_factory=list)  # R1-A: unitigs with a diamond hit judged "out" by the taxon vote (export may write them to extras/foreign, never to the mt fasta)
+    warnings: list = field(default_factory=list)   # T16a: seed-stage warnings (syncasm_crash_after_utg, taxon_absent_in_db, ...)
+    evidence: dict = field(default_factory=dict)   # T16a: seed-stage evidence (syncasm_exit, seed_protein_fallback)
     foreign_retry: str = ""        # R1-A: "weak_in" (a weak seed rescued the run after foreign_only) | "none" (retry found nothing) | "" (not tried / off)
 
 
@@ -87,15 +89,31 @@ def _seed_syncasm_on(reads, p: Params, wd, retry: bool = True) -> SeedResult:
         cp = tools.run(["syncasm", "-k", p.syncasm_k, "-c", p.syncasm_c, "-t", _syncasm_threads(p, reads), "--no-read-ec", "-o", wd / "sa", reads],
                        log=wd / "syncasm.log", timeout=p.tool_timeout, check=False)
     gfa = wd / "sa.utg.gfa"
+    uts = None
     if cp.returncode != 0 or not gfa.exists() or gfa.stat().st_size == 0:
         if "empty syncmer graph" in (wd / "syncasm.log").read_text(errors="replace"):    # nothing repeats at -c 2: no mt signal
             res.status = "not_found"
             return res
-        raise tools.ToolError(f"syncasm failed (exit {cp.returncode}); see {wd / 'syncasm.log'}")
-    with prof.seg("seed.parse_gfa"):
-        uts = parse_gfa_unitigs(gfa)
+        if cp.returncode == -9:                     # SIGKILL (OOM killer / limit): the run is resource-limited, never fall back to protein.
+            raise tools.ToolError(f"resource_limit: syncasm killed by signal {-cp.returncode} (exit {cp.returncode}); see {wd / 'syncasm.log'}")
+        usable = None
+        if cp.returncode != 0 and gfa.exists() and gfa.stat().st_size > 0:      # A2 (T16a): sa.utg.gfa is written before syncasm's cleanup, which can crash (SIGSEGV -11 / abort -6 / exit > 0); accepted only when complete
+            try:
+                usable = parse_gfa_unitigs(gfa)      # raises on a truncated file (no trailing newline)
+            except Exception:
+                usable = None
+        if usable:
+            uts = usable
+            res.evidence["syncasm_exit"] = cp.returncode
+            res.warnings.append("syncasm_crash_after_utg")
+        else:
+            raise tools.ToolError(f"syncasm failed (exit {cp.returncode}); see {wd / 'syncasm.log'}")
+    if uts is None:
+        with prof.seg("seed.parse_gfa"):
+            uts = parse_gfa_unitigs(gfa)
     res.n_unitigs = len(uts)
-    res.taxon_unchecked = not p.taxon
+    use_tax = bool(p.taxon) and not taxon.absent_in_db(p)       # A3: a taxon absent from the library cannot vote: candidates are kept (neutral)
+    res.taxon_unchecked = not use_tax
     strong = select_unitigs(uts, p.seed_min_len, p.seed_min_kc_per_bp)
     keep_set: set = set()
     byname = {n: s for n, s, _ in uts}
@@ -105,7 +123,7 @@ def _seed_syncasm_on(reads, p: Params, wd, retry: bool = True) -> SeedResult:
             hits = _hit_ids(wd / "cand.fa", p, wd, "cand")
         res.n_hit = len(hits)
         if hits:
-            if p.taxon:
+            if use_tax:
                 write_fasta(wd / "bait_all.fa", [(n, byname[n]) for n in sorted(hits)], width=0)
                 with prof.seg("seed.taxon_vote"):
                     votes = taxon.taxon_vote(wd / "bait_all.fa", p.taxon, p, wd)
@@ -135,7 +153,7 @@ def _seed_syncasm_on(reads, p: Params, wd, retry: bool = True) -> SeedResult:
         if weak:
             write_fasta(wd / "weak.fa", [(n, s) for n, s, _ in weak], width=0)
             hits = _hit_ids(wd / "weak.fa", p, wd, "weak")
-            if hits and p.taxon:
+            if hits and use_tax:
                 write_fasta(wd / "weak_hit.fa", [(n, byname[n]) for n in sorted(hits)], width=0)
                 votes = taxon.taxon_vote(wd / "weak_hit.fa", p.taxon, p, wd)
                 hits = {n for n in hits if taxon.vote_of(votes, n).verdict == "in"}
@@ -210,7 +228,8 @@ def seed_protein(reads, p: Params, wd) -> SeedResult:
     """--seed protein: diamond directly on a fixed-seed subsample of p.protein_seed_bases; hit reads are the bait."""
     wd = Path(wd)
     wd.mkdir(parents=True, exist_ok=True)
-    res = SeedResult(mode="protein", taxon_unchecked=not p.taxon)
+    use_tax = bool(p.taxon) and not taxon.absent_in_db(p)
+    res = SeedResult(mode="protein", taxon_unchecked=not use_tax)
     info = smp.sample([reads], wd / "psample", p, max_bases=p.protein_seed_bases, salt="psample")
     recs = list(read_fastx(info["path"]))
     write_fasta(wd / "psample.fa", [(r.name, r.seq) for r in recs], width=0)
@@ -218,7 +237,7 @@ def seed_protein(reads, p: Params, wd) -> SeedResult:
     hits = _hit_ids(wd / "psample.fa", p, wd, "prot")
     res.n_hit = len(hits)
     seqs = {r.name: r.seq for r in recs}
-    if hits and p.taxon:
+    if hits and use_tax:
         write_fasta(wd / "prot_hit.fa", [(n, seqs[n]) for n in sorted(hits)], width=0)
         votes = taxon.taxon_vote(wd / "prot_hit.fa", p.taxon, p, wd)
         kept = {n for n in hits if taxon.vote_of(votes, n).verdict == "in"}
@@ -237,4 +256,23 @@ def seed_protein(reads, p: Params, wd) -> SeedResult:
 
 
 def seed(reads, p: Params, wd, mode: str = "syncasm", final: bool = True, fallback: bool = True) -> SeedResult:
-    return seed_protein(reads, p, wd) if mode == "protein" else seed_syncasm(reads, p, wd, final=final, fallback=fallback)
+    if mode == "protein":
+        res = seed_protein(reads, p, wd)
+    else:
+        try:
+            res = seed_syncasm(reads, p, wd, final=final, fallback=fallback)
+        except tools.ToolError as e:                       # A2 (T16a): syncasm failed without a usable unitig gfa -> protein seed, never fatal
+            if "syncasm failed" not in str(e):
+                raise
+            res = seed_protein(reads, p, Path(wd) / "protein_fallback")
+            res.warnings.append("syncasm_failed_protein_seed_fallback")
+            res.evidence["syncasm_error"] = str(e)[:300]
+    return _taxon_note(res, p)
+
+
+def _taxon_note(res: SeedResult, p: Params) -> SeedResult:
+    """A3 (T16a): a --taxon that occurs in no library lineage cannot be voted for; the seed / foreign votes treat it as unknown (see taxon.py)."""
+    for w in (taxon.taxon_warnings(p) if p.taxon else []):
+        if w not in res.warnings:
+            res.warnings.append(w)
+    return res

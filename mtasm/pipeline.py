@@ -17,7 +17,7 @@ from mtasm import profile as prof, provenance, tools
 from mtasm import __version__
 from mtasm.config import Params, STAGE_FIELDS
 from mtasm import genes
-from mtasm.core import canon as cn, decide as dc, paths, polish as pl
+from mtasm.core import canon as cn, decide as dc, paths, polish as pl, taxon as taxon_mod
 from mtasm.io.fastx import read_fastx, write_fasta
 from mtasm.reads import recruit as rc, sample as smp, seed as sd
 from mtasm.sdbg import graph as sg, thread as th
@@ -231,6 +231,34 @@ def _gc(d: dict) -> str:
     return f"pcg{d['pcg']},rrna{d['rrna']}"
 
 
+def _polish_note(warns: list, r, st: dict) -> None:
+    """A1 / R2: a polish round rejected by the evidence guard (polish_suspect:<id>:round<k>) or a replicon without enough assigned reads
+    (polish_no_reads:<id>) is a status warning, never silent."""
+    for k in st.get("suspect_rounds", []):
+        warns.append(f"polish_suspect:{r.id}:round{k}")
+    if st.get("no_reads"):
+        warns.append(f"polish_no_reads:{r.id}")
+
+
+def _polish_args(dec, reps) -> dict:
+    """polish_all kwargs: excluded / foreign rings compete for reads (their reads are discarded); tie-break class of each polished replicon
+    (circle > linear_molecule > other partial)."""
+    extra = {f"x{i}": r.best.seq for i, r in enumerate(dec.excluded) if r.best is not None and r.best.seq}
+    prio = {str(i): (pl.PRIO_CIRCLE if r.verdict == "circle" else pl.PRIO_LINEAR if r.verdict == "linear_molecule" else pl.PRIO_PARTIAL)
+            for i, r in enumerate(reps)}
+    return {"extra": extra, "prio": prio}
+
+
+def _apply_core_notes(run, res: dict) -> None:
+    """Core-stage warnings / counters (polish_suspect, dropped tiny circles) -> status.json warnings / evidence."""
+    for w in res.get("warnings", []):
+        ws = run.status.setdefault("warnings", [])
+        if w not in ws:
+            ws.append(w)
+    if res.get("dropped_tiny_circles"):
+        run.status["evidence"]["dropped_tiny_circles"] = res["dropped_tiny_circles"]
+
+
 def _rep_dict(r, names=None, ing=None) -> dict:
     c = r.circ
     segs = [f"{names[k]}{s}" for k, s in r.best.segs if names and k in names]
@@ -268,6 +296,7 @@ def _core(run: Run, reads: str, assembler: str, comps_cache: dict, outjson: Path
     p = run.p
     wd = run.work / "core"
     names, ing, gi_rows = None, {}, None
+    warns: list = []
     graph = {"written": False, "reason": f"terminal:{terminal}" if terminal else ""}
     if terminal:
         rs = paths.RepliconSet()
@@ -303,10 +332,13 @@ def _core(run: Run, reads: str, assembler: str, comps_cache: dict, outjson: Path
         except Exception as e:
             graph = {"written": False, "reason": f"error: {e}"}
         finals: list = []
-        for r in reps:                                # polish then canon (COX1 start); evidence is not recomputed here
+        for r in reps:
             r.graph_length = r.best.length            # length of the path as spelled in the (pre-polish) graph
-            with prof.seg("core.polish"):
-                seq, st = pl.polish(r.best.seq, reads, p, wd)
+        with prof.seg("core.polish"):                 # A1: all replicons polished together, reads assigned to the best-matching one
+            pol = pl.polish_all({str(i): r.best.seq for i, r in enumerate(reps)}, reads, p, wd, **_polish_args(dec, reps))
+        for i, r in enumerate(reps):                  # canon (COX1 start); evidence is not recomputed here
+            seq, st = pol[str(i)]
+            _polish_note(warns, r, st)
             with prof.seg("core.canon"):
                 cr = cn.CanonResult(seq=seq) if _is_linear(r) else cn.canon(seq, p, wd)   # linear molecule: ends are the ITR, never rotate
             r.best.seq, r.best.length = cr.seq, len(cr.seq)
@@ -322,7 +354,7 @@ def _core(run: Run, reads: str, assembler: str, comps_cache: dict, outjson: Path
     res = {"decision": dec.summary(), "exit_code": dec.exit_code, "status": dec.status, "kind": dec.kind,
            "reasons": list(dec.reasons) + (["platform_experimental:ONT"] if p.platform == "ONT" else [])
            + (["repeat_len_heterogeneous"] if het else []), "replicons": [_rep_dict(r, names, ing) for r in allr], "graph": graph, "n_unresolved": dec.n_unresolved,
-           "length_warnings": dec.length_warnings}
+           "length_warnings": dec.length_warnings, "warnings": warns, "dropped_tiny_circles": dec.dropped_tiny}
     if not terminal and span_info:
         res["repeat_span"] = span_info
     atomic_write(outjson, json.dumps(res))
@@ -476,6 +508,27 @@ def _post_core_decision(res: dict, p: Params) -> tuple:
     return None, "no_depth_reason:" + ("+".join(sorted(str(x) for x in res.get("reasons", []))) or str(res.get("status")))
 
 
+def _skip_reason(p: Params, info: dict, rec: dict | None, terminal, assembler: str, lvl: int, run) -> str:
+    """A5 (T16a): why no escalation level was available (recorded in status.json escalation_skipped; the logic itself is unchanged)."""
+    if p.escalate_depth <= 0:
+        return "escalation_off"
+    if assembler != "sdbg":
+        return f"assembler:{assembler}"
+    if terminal:
+        return f"terminal:{terminal}"
+    if rec is None:
+        return "no_recruit"
+    if lvl >= p.escalate_steps:
+        return f"max_steps:{lvl}"
+    if rec.get("subsampled"):
+        return "subsampled"
+    if run.over_budget():
+        return "over_budget"
+    if info.get("frac", 1.0) >= 1.0:
+        return "full_input_used"
+    return "no_next_limit"
+
+
 def _post_core_trigger(res: dict, p: Params) -> str | None:
     return _post_core_decision(res, p)[0]
 
@@ -601,6 +654,11 @@ def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=F
                 ev["taxon_unchecked"] = True
             if seed["groups"]:
                 ev["foreign_groups"] = seed["groups"]
+            ev.update(seed.get("evidence") or {})                # A2: syncasm_exit ...
+            for w in seed.get("warnings") or []:                 # A2 / A3: syncasm_crash_after_utg, taxon_absent_in_db ...
+                ws = run.status.setdefault("warnings", [])
+                if w not in ws:
+                    ws.append(w)
         seed_evidence(seed)
         terminal = seed["status"] if seed["status"] != "ok" else None
         # ---- E3 (PLAN 8.2): seed foreign_only / not_found on a sample (frac < 1): resample at escalate_mult x, rerun the seed there (syncasm on the
@@ -686,6 +744,7 @@ def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=F
                 ev["flye"] = {"segments": len(g.nodes), "links": len(g.edges), "circ_paths": len(g.circ_paths)}
                 _core_graph(run, g, None, rec_fq, cj, utg_src=fgfa, terminal=None if g.nodes else "not_found")
             run.timed("core", f_core_flye, st)
+            run.status["escalation_skipped"] = "assembler:flye"                  # A5
         else:
             run.status["escalation"] = esc
             while True:
@@ -700,6 +759,8 @@ def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=F
                         trig = "resume"
                     elif rec["depth"] < (p.escalate_pre_depth or p.min_depth):        # E1: hard floor only; shallow-but-ok depth is judged after the core
                         trig = f"pre:depth<{(p.escalate_pre_depth or p.min_depth):g}"
+                if not nlim and trig is None:
+                    run.status["escalation_skipped"] = _skip_reason(p, info, rec, terminal, assembler, lvl, run)      # A5: never silent
                 if trig is None:
                     st = run.stage("core", [rec_fq] if not terminal else [], [cj])
                     if terminal:
@@ -730,6 +791,7 @@ def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=F
         if not profile:
             tools.TRACE = None              # --profile keeps tracing so export (mitom) calls are timed too
         run.status.update(status=res["status"], kind=res["kind"], reasons=res["reasons"])
+        _apply_core_notes(run, res)
         if res["length_warnings"]:
             ev["length_warnings"] = res["length_warnings"]
         if res.get("repeat_span"):                  # DESIGN_repeat_span: masked rerun / repfill summary (absent when off)
@@ -801,6 +863,7 @@ def _core_graph(run: Run, g, contigs: dict | None, reads, outjson: Path, utg_src
     from mtasm.core.graphcand import candidates_from_graph
     p = run.p
     wd = run.work / "core"
+    warns: list = []
     wd.mkdir(parents=True, exist_ok=True)
     has_reads = reads is not None
     names, ing, gi_rows, comps = None, {}, None, []
@@ -846,8 +909,11 @@ def _core_graph(run: Run, g, contigs: dict | None, reads, outjson: Path, utg_src
     finals: list = []
     for r in reps:
         r.graph_length = r.best.length
-        with prof.seg("core.polish"):
-            seq, st = pl.polish(r.best.seq, reads, p, wd)      # reads None: no-op
+    with prof.seg("core.polish"):
+        pol = pl.polish_all({str(i): r.best.seq for i, r in enumerate(reps)}, reads, p, wd, **_polish_args(dec, reps))      # reads None: no-op; A1 competitive assignment
+    for i, r in enumerate(reps):
+        seq, st = pol[str(i)]
+        _polish_note(warns, r, st)
         with prof.seg("core.canon"):
             cr = cn.CanonResult(seq=seq) if _is_linear(r) else cn.canon(seq, p, wd)   # linear molecule: never rotate
         r.best.seq, r.best.length = cr.seq, len(cr.seq)
@@ -862,7 +928,7 @@ def _core_graph(run: Run, g, contigs: dict | None, reads, outjson: Path, utg_src
     res = {"decision": dec.summary(), "exit_code": dec.exit_code, "status": dec.status, "kind": dec.kind,
            "reasons": list(dec.reasons) + (["platform_experimental:ONT"] if p.platform == "ONT" else []),
            "replicons": [_rep_dict(r, names, ing) for r in allr], "graph": graph, "n_unresolved": dec.n_unresolved,
-           "length_warnings": dec.length_warnings, "unresolved": unres, "input": inp}
+           "length_warnings": dec.length_warnings, "unresolved": unres, "input": inp, "warnings": warns, "dropped_tiny_circles": dec.dropped_tiny}
     atomic_write(outjson, json.dumps(res, default=str))
 
 
@@ -929,6 +995,8 @@ def run_contigs(inp, outdir, p: Params | None = None, reads=None, resume=False, 
         if not profile:
             tools.TRACE = None
         run.status.update(status=res["status"], kind=res["kind"], reasons=res["reasons"])
+        _apply_core_notes(run, res)
+        _apply_core_notes(run, {"warnings": taxon_mod.taxon_warnings(p) if p.taxon else []})     # R4: taxon_resolved_to / taxon_absent_in_db
         ev["graph_input"] = res.get("input", {})
         if res.get("unresolved"):
             ev["unresolved"] = res["unresolved"]
