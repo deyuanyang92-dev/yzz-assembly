@@ -2,6 +2,7 @@
 p.recruit_rounds rounds; the caller's check() decides early stop (closed ring) and supplies the next bait."""
 from __future__ import annotations
 import gzip
+import hashlib
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -10,7 +11,7 @@ from mtasm import profile as prof, tools
 from mtasm.config import Params
 from mtasm.io.fastx import read_fastx
 from mtasm.io.paf import read_paf
-from mtasm.reads.sample import keep
+from mtasm.reads.sample import keep, u_of
 
 
 def passes(a, seed_len: int, p: Params) -> bool:
@@ -133,6 +134,53 @@ def _write_reads(reads, ids: set, out) -> tuple:
     return n, b
 
 
+def write_new_reads(reads, out, seed: int, lo: float) -> tuple:
+    """P1 escalation: copy the records of a level-k hash sample (u_of(name, seed) < frac_k) that were NOT in the level-(k-1) sample,
+    i.e. those with u >= lo (lo = frac_(k-1)). Same hash and read-id token as reads.sample, so the result is exactly the new part of
+    the superset. Returns (n, bases). Headers are written as '@id' only (like _write_reads)."""
+    n = b = 0
+    tmp = Path(str(out) + ".tmp")
+    op = gzip.open if str(reads).endswith(".gz") else open
+    with op(reads, "rb") as fi:
+        fastq = fi.read(1) == b"@"
+    pre = f"{seed}:".encode()
+
+    def new(name: bytes) -> bool:
+        return int.from_bytes(hashlib.blake2b(pre + name, digest_size=8).digest(), "big") / 2.0 ** 64 >= lo
+    if not fastq:
+        with open(tmp, "w") as fo:
+            for r in read_fastx(reads):
+                if u_of(r.name, seed) >= lo:
+                    n += 1
+                    b += len(r.seq)
+                    fo.write(f"@{r.name}\n{r.seq}\n+\n{'I' * len(r.seq)}\n")
+        tmp.replace(out)
+        return n, b
+    rest = b""
+    with open(tmp, "wb") as fo:
+        for blk in _fastq_blocks(reads):
+            lines = (rest + blk).split(b"\n")
+            m = (len(lines) - 1) // 4 * 4
+            rest = b"\n".join(lines[m:])
+            for k in range(0, m, 4):
+                i = lines[k][1:].split(None, 1)
+                if i and new(i[0]):
+                    s = lines[k + 1]
+                    n += 1
+                    b += len(s.strip())
+                    fo.write(b"@" + i[0] + b"\n" + s + b"\n" + lines[k + 2] + b"\n" + lines[k + 3] + b"\n")
+        if rest.strip(b"\n"):
+            lines = rest.split(b"\n")
+            if len(lines) >= 4:
+                i = lines[0][1:].split(None, 1)
+                if i and new(i[0]):
+                    n += 1
+                    b += len(lines[1].strip())
+                    fo.write(b"@" + i[0] + b"\n" + lines[1] + b"\n" + lines[2] + b"\n" + lines[3] + b"\n")
+    tmp.replace(out)
+    return n, b
+
+
 def _write_reads_ref(reads, ids: set, out) -> tuple:
     """Reference implementation (binary line scan, no per-base decoding), kept for the equality test and for FASTA input."""
     n = b = 0
@@ -196,5 +244,43 @@ def recruit(reads, bait_fa, p: Params, wd, check=None) -> RecruitResult:
         if not nxt or rnd + 1 >= p.recruit_rounds or len(got) == before and rnd > 0:
             break
         bait_fa = nxt
+    res.low_depth = res.depth < p.min_depth
+    return res
+
+
+def recruit_more(new_reads, baits: list, old_rec_fq, nonredundant: int, p: Params, wd) -> RecruitResult:
+    """P1 escalation: recruit from NEW reads only (reads of the larger hash sample that were not in the previous one) with every bait in
+    baits (single pass, no early-stop rounds) and merge with the reads already recruited (old_rec_fq). Depth = total recruited length /
+    nonredundant (the bait length of the last round of the first recruit, so the number is comparable); the usual normalise()
+    applies. Writes wd/rec.fq = old reads kept + new reads kept."""
+    wd = Path(wd)
+    wd.mkdir(parents=True, exist_ok=True)
+    res = RecruitResult(rec_fq=str(wd / "rec.fq"))
+    got = {r.name: len(r.seq) for r in read_fastx(old_rec_fq)}
+    n_old = len(got)
+    fresh: dict = {}
+    for i, b in enumerate(baits):
+        d = wd / f"bait{i}"
+        d.mkdir(parents=True, exist_ok=True)
+        with prof.seg("recruit.minimap2_filter"):
+            for k, v in recruit_ids(b, new_reads, p, d).items():
+                if k not in got:
+                    fresh[k] = v
+    got.update(fresh)
+    kept, depth, sub = normalise(got, nonredundant, p)
+    res.rounds, res.depth, res.subsampled = 1, depth, sub
+    res.round_log.append({"round": 1, "bait_bp": nonredundant, "recruited": len(got), "new": len(fresh), "depth": round(depth, 2),
+                          "baits": len(baits), "old": n_old})
+    with prof.seg("recruit.write_reads"):
+        n1, b1 = _write_reads(old_rec_fq, {k for k in kept if k not in fresh}, wd / "old.fq")
+        n2, b2 = _write_reads(new_reads, {k for k in kept if k in fresh}, wd / "new_rec.fq")
+        with open(res.rec_fq + ".tmp", "wb") as fo:
+            for part in (wd / "old.fq", wd / "new_rec.fq"):
+                with open(part, "rb") as fi:
+                    shutil.copyfileobj(fi, fo)
+        Path(res.rec_fq + ".tmp").replace(res.rec_fq)
+        (wd / "old.fq").unlink()
+        (wd / "new_rec.fq").unlink()
+    res.n_reads, res.bases = n1 + n2, b1 + b2
     res.low_depth = res.depth < p.min_depth
     return res

@@ -21,6 +21,17 @@ class Params:
     max_depth: float = 50.0
     target_depth: float = 30.0
     min_depth: float = 5.0
+    # P1 auto escalation (PLAN_beat_himt 8.2, R2): a sampled run (frac < 1) resamples the SAME fixed-seed hash sample at escalate_mult x the size
+    # (superset of the previous sample) when (E1) the recruited mt depth is < escalate_pre_depth (0 = min_depth) before the core, (E2) the core result
+    # is not clean_complete and has repeat_unspanned / repeat_masked_broken / low_depth or a main molecule below min_depth, or (E3) the seed is
+    # foreign_only / not_found (resample, rerun the seed on the larger sample, recruit from scratch). New reads are recruited and merged, the core
+    # is rerun. escalate_depth <= 0 = escalation off (--no-escalate); otherwise its value no longer matters (kept as the on/off switch).
+    escalate_depth: float = 25.0
+    escalate_pre_depth: float = 0.0         # E1: recruited depth below which the core is skipped and the sample is escalated at once; 0 = min_depth
+    syncasm_escalate_max_bases: int = 4_000_000_000   # E3: cap of the bases syncasm sees on the escalated sample (memory); no subset fallback there
+    escalate_mult: float = 4.0
+    escalate_steps: int = 2
+    max_input_bases_cap: int = 8_000_000_000
     recruit_rounds: int = 3
     recruit_min_block: int = 1000
     recruit_min_identity: float = 0.9
@@ -301,6 +312,8 @@ STAGE_OWN_FIELDS: dict = {
         # reads/recruit.py
         "map_preset", "recruit_w", "recruit_rounds", "recruit_min_block", "recruit_min_identity", "recruit_cover_frac",
         "recruit_end_slack", "recruit_short_frac", "max_depth", "target_depth", "min_depth",
+        # P1 escalation (pipeline.run_reads, reads/recruit.py recruit_more)
+        "escalate_depth", "escalate_pre_depth", "escalate_mult", "escalate_steps", "max_input_bases_cap", "syncasm_escalate_max_bases",
         # early-stop check: a closed ring >= screen_min in the sDBG of the recruited reads; else next bait from candidates
         "screen_min",
         # sdbg/graph.py

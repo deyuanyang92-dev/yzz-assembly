@@ -111,9 +111,10 @@ def _seed_syncasm_on(reads, p: Params, wd) -> SeedResult:
     return res
 
 
-def seed_syncasm(reads, p: Params, wd) -> SeedResult:
+def seed_syncasm(reads, p: Params, wd, fallback: bool = True) -> SeedResult:
     """syncasm on a <= p.syncasm_max_bases hash subset of the reads (fixed-seed read-id hash, own salt "synsub" so it is independent of the level-1 sample);
-    a foreign_only / not_found verdict from the subset is re-checked on the full reads (the subset may miss a low-coverage host)."""
+    a foreign_only / not_found verdict from the subset is re-checked on the full reads (the subset may miss a low-coverage host).
+    fallback=False (escalated seed, PLAN 8.2 E3): the subset verdict is final, no full-read re-run."""
     wd = Path(wd)
     wd.mkdir(parents=True, exist_ok=True)
     info: dict = {}
@@ -123,7 +124,7 @@ def seed_syncasm(reads, p: Params, wd) -> SeedResult:
     if info.get("sampled"):
         res = _seed_syncasm_on(info["path"], p, wd / "synsub")
         res.subset_frac = info["frac"]
-        if res.status == "ok":
+        if res.status == "ok" or not fallback:
             return res
         src, wd2 = reads, wd
         if p.syncasm_fallback_gb > 0 and p.syncasm_fallback_gb * 1e9 > p.syncasm_max_bases:    # cap the fallback RSS: same salt => superset of the first subset
@@ -167,5 +168,5 @@ def seed_protein(reads, p: Params, wd) -> SeedResult:
     return res
 
 
-def seed(reads, p: Params, wd, mode: str = "syncasm") -> SeedResult:
-    return seed_protein(reads, p, wd) if mode == "protein" else seed_syncasm(reads, p, wd)
+def seed(reads, p: Params, wd, mode: str = "syncasm", fallback: bool = True) -> SeedResult:
+    return seed_protein(reads, p, wd) if mode == "protein" else seed_syncasm(reads, p, wd, fallback)
