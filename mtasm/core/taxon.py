@@ -68,7 +68,10 @@ def _resolve(taxon: str, faa: str) -> tuple:
         return "present", taxon
     for anc in _ancestors(taxon):
         if anc.lower() in toks:
-            return "resolved", anc
+            from ..qc import geneqc                          # the deepest ancestor may have only a few accessions: climb as qc does (MED-4)
+            from ..qc.params import QcParams
+            used, _ = geneqc.normalise_taxon(anc, geneqc.load_db_index(faa), QcParams().taxon_min_acc)
+            return "resolved", used
     return "absent", taxon
 
 

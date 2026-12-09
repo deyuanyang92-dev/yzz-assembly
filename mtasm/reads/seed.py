@@ -94,10 +94,10 @@ def _seed_syncasm_on(reads, p: Params, wd, retry: bool = True) -> SeedResult:
         if "empty syncmer graph" in (wd / "syncasm.log").read_text(errors="replace"):    # nothing repeats at -c 2: no mt signal
             res.status = "not_found"
             return res
-        if cp.returncode < 0:                       # killed by a signal (e.g. OOM -9): the gfa, if any, may be cut; never fall back to protein
+        if cp.returncode == -9:                     # SIGKILL (OOM killer / limit): the run is resource-limited, never fall back to protein.
             raise tools.ToolError(f"resource_limit: syncasm killed by signal {-cp.returncode} (exit {cp.returncode}); see {wd / 'syncasm.log'}")
         usable = None
-        if cp.returncode > 0 and gfa.exists() and gfa.stat().st_size > 0:      # A2 (T16a): sa.utg.gfa is written before syncasm's cleanup, which can crash
+        if cp.returncode != 0 and gfa.exists() and gfa.stat().st_size > 0:      # A2 (T16a): sa.utg.gfa is written before syncasm's cleanup, which can crash (SIGSEGV -11 / abort -6 / exit > 0); accepted only when complete
             try:
                 usable = parse_gfa_unitigs(gfa)      # raises on a truncated file (no trailing newline)
             except Exception:

@@ -214,6 +214,15 @@ def test_syncasm_truncated_gfa_raises(tmp_path, monkeypatch):
     assert len(parse_gfa_unitigs(f)) == 2
 
 
+def test_syncasm_segv_after_utg_is_used(tmp_path, monkeypatch):
+    _fake_syncasm(monkeypatch, tmp_path, -11, GFA_OK)                  # real N3 case: SIGSEGV in cleanup after sa.utg.gfa was written
+    r = sd._seed_syncasm_on("x.fq", Params(**P), tmp_path / "w")
+    assert r.n_unitigs == 2 and "syncasm_crash_after_utg" in r.warnings
+    _fake_syncasm(monkeypatch, tmp_path, -11, GFA_OK.rstrip("\n"))      # cut file: error
+    with pytest.raises(sd.tools.ToolError):
+        sd._seed_syncasm_on("x.fq", Params(**P), tmp_path / "w")
+
+
 def test_syncasm_killed_by_signal_is_resource_limit(tmp_path, monkeypatch):
     _fake_syncasm(monkeypatch, tmp_path, -9, GFA_OK)
     with pytest.raises(sd.tools.ToolError, match="resource_limit.*9"):
