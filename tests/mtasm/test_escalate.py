@@ -91,8 +91,8 @@ def _fake_sample(limit_to_frac):
 def test_escalate_seed_raises_syncasm_limit_no_fallback(tmp_path, monkeypatch):
     seen = {}
 
-    def fake_seed(reads, p, wd, mode="syncasm", fallback=True):
-        seen.update(p=p, fallback=fallback, reads=reads)
+    def fake_seed(reads, p, wd, mode="syncasm", final=True, fallback=True):
+        seen.update(p=p, fallback=fallback, final=final, reads=reads)
         r = sd.SeedResult()
         r.status = "foreign_only"
         return r
@@ -102,7 +102,7 @@ def test_escalate_seed_raises_syncasm_limit_no_fallback(tmp_path, monkeypatch):
     p = Params()
     run = pl.Run(tmp_path / "out", p, False, None)
     e = pl._escalate_seed(run, 1, 4_000_000_000, "seed_foreign_only", [str(fq)], {"limit": 1_000_000_000, "frac": 0.1}, "syncasm")
-    assert seen["fallback"] is False and seen["p"].syncasm_fallback_gb == 0.0
+    assert seen["fallback"] is False and seen["final"] is True and seen["p"].syncasm_fallback_gb == 0.0
     assert seen["p"].syncasm_max_bases > p.syncasm_max_bases                      # raised from 1 Gb to the new size
     assert e["escalation"]["trigger"] == "seed_foreign_only" and e["escalation"]["limit_to"] == 4_000_000_000
     assert e["seed"]["status"] == "foreign_only"
@@ -114,7 +114,7 @@ def test_escalate_seed_raises_syncasm_limit_no_fallback(tmp_path, monkeypatch):
 def test_seed_fallback_flag(tmp_path, monkeypatch):
     calls = []
 
-    def fake(reads, p, wd):
+    def fake(reads, p, wd, retry=True):
         calls.append(str(reads))
         r = sd.SeedResult()
         r.status = "foreign_only"
@@ -131,8 +131,9 @@ def test_seed_level_escalation_runs_once(tmp_path, monkeypatch):
     n = {"seed": 0, "esc": 0}
     monkeypatch.setattr(smp, "sample", _fake_sample(lambda lim: min(1.0, lim / 1e10)))
 
-    def fake_seed(reads, p, wd, mode="syncasm", fallback=True):
+    def fake_seed(reads, p, wd, mode="syncasm", final=True, fallback=True):
         n["seed"] += 1
+        n.setdefault("finals", []).append((final, fallback))
         r = sd.SeedResult()
         r.status = "foreign_only"
         r.groups = {"Anthozoa": 3}
@@ -147,19 +148,21 @@ def test_seed_level_escalation_runs_once(tmp_path, monkeypatch):
     out = tmp_path / "out"
     pl.run_reads([str(fq)], out, Params(taxon="Annelida"), annotate="fast")
     st = json.loads((out / "status.json").read_text())
-    assert n == {"seed": 2, "esc": 1}
+    assert (n["seed"], n["esc"]) == (2, 1)
+    # PLAN 10.3 step 5: the base round can still escalate -> final=False (no weak retry); E3 round final=True, fallback=False
+    assert n["finals"] == [(False, True), (True, False)]
     assert st["status"] == "foreign_only"
     assert [e["trigger"] for e in st["escalation"]] == ["seed_foreign_only"] and st["escalation"][0]["seed_status"] == "foreign_only"
     # off: no escalation
-    n.update(seed=0, esc=0)
+    n.update(seed=0, esc=0, finals=[])
     out2 = tmp_path / "out2"
     pl.run_reads([str(fq)], out2, replace(Params(taxon="Annelida"), escalate_depth=0.0), annotate="fast")
-    assert n == {"seed": 1, "esc": 0}
+    assert (n["seed"], n["esc"], n["finals"]) == (1, 0, [(True, True)])      # escalation off -> the base round is final
     # whole input already used (frac == 1): nothing to gain
-    n.update(seed=0, esc=0)
+    n.update(seed=0, esc=0, finals=[])
     monkeypatch.setattr(smp, "sample", _fake_sample(lambda lim: 1.0))
     pl.run_reads([str(fq)], tmp_path / "out3", Params(taxon="Annelida"), annotate="fast")
-    assert n == {"seed": 1, "esc": 0}
+    assert (n["seed"], n["esc"], n["finals"]) == (1, 0, [(True, True)])
 
 
 # ---------------------------------------------------------------- write_new_reads

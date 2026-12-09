@@ -94,7 +94,7 @@ def test_seed_syncasm_passes_synsub_salt(tmp_path, monkeypatch):
         return real(*a, **kw)
     monkeypatch.setattr(sd.smp, "sample", spy)
 
-    def fake(reads, p, wd):
+    def fake(reads, p, wd, retry=True):
         r = sd.SeedResult()
         r.status = "ok"
         return r

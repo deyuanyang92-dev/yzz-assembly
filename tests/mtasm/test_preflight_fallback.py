@@ -44,7 +44,7 @@ def test_contigs_missing_db_exits_2(tmp_path, monkeypatch):
 def _patch(monkeypatch, verdicts):
     calls = []
 
-    def fake(reads, p, wd):
+    def fake(reads, p, wd, retry=True):
         calls.append(str(reads))
         r = sd.SeedResult()
         r.status = verdicts[len(calls) - 1]

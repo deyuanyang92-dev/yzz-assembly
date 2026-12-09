@@ -492,7 +492,7 @@ def _escalate_seed(run: Run, n: int, nlim: int, trig: str, inputs: list, info: d
     cap = int(p.syncasm_escalate_max_bases)
     # no-subset when the sample fits under the cap (10% slack: the size estimate of the sample file is not exact)
     p2 = dataclasses.replace(p, syncasm_max_bases=cap if nlim > cap else int(nlim * 1.1), syncasm_fallback_gb=0.0)
-    r = sd.seed(i2["path"], p2, wd / "seed", seed_mode, fallback=False)
+    r = sd.seed(i2["path"], p2, wd / "seed", seed_mode, final=True, fallback=False)
     sd_json = json.loads(json.dumps(r.__dict__, default=str))
     (wd / "seed").mkdir(parents=True, exist_ok=True)
     atomic_write(wd / "seed" / "seed.json", json.dumps(sd_json))
@@ -582,7 +582,7 @@ def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=F
         st = run.stage("seed", [reads], [sj], extra=f"seed_mode={seed_mode}")
 
         def f_seed():
-            r = sd.seed(reads, p, run.work / "seed", seed_mode)
+            r = sd.seed(reads, p, run.work / "seed", seed_mode, final=(_next_limit(p, info) == 0))   # PLAN 10.3: the weak retry only when no further escalation can follow
             atomic_write(sj, json.dumps(r.__dict__, default=str))
         run.timed("seed", f_seed, st)
         seed = json.loads(sj.read_text())
