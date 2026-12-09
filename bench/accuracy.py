@@ -11,6 +11,9 @@ status_self comes from status.json (run dir or work/out) when present, else 'com
 truth_table.tsv columns: run species truth_source accession length topology [fasta]
   truth_source: same_species (tier 1) | read_adjudicated (2) | consensus (3) | himt (4) | none / absent_in_run (no target mt in this run:
   no output or foreign_only passes, any mt output is a false positive / S-taxon failure).
+  mask (optional): regions of the truth excluded from masked_identity (heteroplasmic / read-unresolvable), as a BED path (relative to the
+  table directory) or "a-b;c-d" (0-based half-open positions of the truth fasta), unioned with the sdust mask; bench/read_adjudicate.py
+  writes <prefix>.fa + <prefix>.mask.bed for truth_source=read_adjudicated rows.
   fasta (optional): truth sequence, relative to the table directory; default <table dir>/<run>.fa; tier 4 (himt) with no fasta uses the
   himt main sequence of RUNS/himt/<run>.
   topology: circular | linear.
@@ -137,8 +140,15 @@ def itr_len(seq):
     """5' ITR length (len5 of itr_extent); 0 if none."""
     return itr_info(seq)[0]
 
+def _no_trna(order):
+    """gene order without tRNAs (Mitom names start with TRN after upper-casing). tRNA calls are unstable (e.g. a spurious trnV inside
+    rrnL); tRNA presence is judged by S-genes, order only over PCG + rRNA (Opus decision 2026-12-10, same for every tool)."""
+    return [g for g in (order or []) if not str(g).upper().startswith('TRN')]
+
 def order_equal(a, b, linear):
-    """gene order comparison: cyclic and strand-insensitive for circles (refcmp.same_order); exact or reversed for linear molecules."""
+    """gene order comparison over PCG + rRNA only (tRNAs dropped): cyclic and strand-insensitive for circles (refcmp.same_order);
+    exact or reversed for linear molecules."""
+    a, b = _no_trna(a), _no_trna(b)
     if linear:
         return bool(a) and bool(b) and (a == b or a == b[::-1])
     return refcmp.same_order(a, b)
@@ -205,19 +215,36 @@ def read_truth(path):
         rows[r['run']] = r
     return rows
 
+def load_mask(spec, base_dir):
+    """set of 0-based truth positions from the truth-table mask column: BED path (relative to the table dir) or "a-b;c-d" (0-based half-open)."""
+    spec = (spec or '').strip(); pos = set()
+    if not spec or spec in ('NA', '-'): return pos
+    if re.fullmatch(r'\s*\d+\s*-\s*\d+\s*(;\s*\d+\s*-\s*\d+\s*)*;?', spec):
+        for part in spec.split(';'):
+            if part.strip():
+                a, b = part.split('-'); pos.update(range(int(a), int(b)))
+        return pos
+    p = spec if os.path.isabs(spec) else os.path.join(base_dir, spec)
+    if os.path.exists(p):
+        for l in open(p):
+            f = l.split('\t') if '\t' in l else l.split()
+            if len(f) >= 3 and not l.startswith(('#', 'track')): pos.update(range(int(f[1]), int(f[2])))
+    return pos
+
 def load_truth_seq(row, runs_dir):
-    """(seq or None, topology) from a truth row."""
+    """(seq or None, topology, mask) from a truth row; mask = set of excluded 0-based truth positions (from the optional mask column)."""
     src = row.get('truth_source', ''); topo = (row.get('topology') or 'circular').lower()
-    if src in NO_TARGET: return None, topo
+    if src in NO_TARGET: return None, topo, set()
     fa = row.get('fasta') or ''
     fa = fa if os.path.isabs(fa) else os.path.join(row['_dir'], fa or row['run'] + '.fa')
+    mask = load_mask(row.get('mask'), row['_dir'])
     recs = read_records(fa)
-    if recs: return max(recs, key=lambda x: len(x[2]))[2], topo
+    if recs: return max(recs, key=lambda x: len(x[2]))[2], topo, mask
     if src == 'himt':
         recs = read_records(os.path.join(runs_dir, 'himt', row['run'], 'final_mt.fa'))
         circ = [x for x in recs if circular_flag(x[1]) == 'yes'] or recs
-        if circ: return max(circ, key=lambda x: len(x[2]))[2], topo
-    return None, topo
+        if circ: return max(circ, key=lambda x: len(x[2]))[2], topo, mask
+    return None, topo, mask
 
 # ---- scoring one tool x run -----------------------------------------------------------------------------------------------------------
 def tf(x):
@@ -237,8 +264,9 @@ def score(run, tool, tooldir, trow, runs_dir, workdir, annotate=False, annot_fn=
     foreign_status = bool(st) and st.get('status') == 'foreign_only'
     if foreign_status: recs, src_of = [], []; row['n_records'] = 0
     if not os.path.isdir(rundir): row['note'] = 'no_run_dir'
-    truth, topo = (None, 'circular')
-    if trow: truth, topo = load_truth_seq(trow, runs_dir)
+    truth, topo, user_mask = (None, 'circular', set())
+    if trow: truth, topo, user_mask = load_truth_seq(trow, runs_dir)
+    if trow and src == 'read_adjudicated': row['note'] = (row['note'] + ' read_adj:' + (trow.get('accession') or '')).strip()
     # status / circularity (self-reported)
     if st and st.get('status'): row['status_self'] = st['status']
     if recs:
@@ -278,6 +306,7 @@ def score(run, tool, tooldir, trow, runs_dir, workdir, annotate=False, annot_fn=
         row['ref_cov'] = round(cmp_['ref_cov'], 4); row['cand_cov'] = round(cmp_['cand_cov'], 4)
         row['max_unaligned'] = cmp_['max_unaligned']
         mask = mask_fn(truth, tmp)
+        if mask is not None and user_mask: mask = set(mask) | user_mask
         mid = masked_identity(oriented, truth, mask, tmp)
         row['masked_identity'] = NA if mid is None else round(mid, 5)
         # S-id

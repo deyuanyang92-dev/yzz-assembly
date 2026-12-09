@@ -96,6 +96,12 @@ def test_itr_and_order():
     assert not acc.order_equal(ORDER, ORDER[2:] + ORDER[:2], True)
     assert acc.order_equal(ORDER, ORDER[::-1], True)
 
+def test_order_ignores_trna():
+    a = ['COX1', 'COX2', 'rrnS', 'TRNV', 'rrnL', 'ND1']
+    b = ['COX1', 'COX2', 'rrnS', 'rrnL', 'ND1']
+    assert acc.order_equal(a, b, False) and acc.order_equal(a, b, True)
+    assert not acc.order_equal(b, ['COX2', 'COX1', 'rrnS', 'rrnL', 'ND1'], True)
+
 def test_linear_truth(tmp_path):
     core = rnd(9000, 4); itr = rnd(700, 6)
     truth = itr + core + rc(itr)
