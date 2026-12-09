@@ -173,7 +173,8 @@ def decide(rs: RepliconSet, p: Params | None = None, has_reads: bool = True, ter
     n_main = len(d.mt_circles) + (len(d.mt_partial) - len(broken))            # circles + linear_molecule (T15a)
     d.reasons = sorted({r.reason for r in broken})
     if n_main and not broken:
-        d.status, d.kind = "complete", "circles"
+        d.status = "complete"
+        d.kind = "circles" if not len(d.mt_partial) else "linear" if not d.mt_circles else "circles+linear"     # T15a: report the real topology
     elif n_main:
         d.status, d.kind = "complete_with_partial", "circles+genes"
     elif d.mt_partial:

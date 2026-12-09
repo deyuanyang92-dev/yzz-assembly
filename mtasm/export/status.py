@@ -33,7 +33,7 @@ def build(run_status: dict, res: dict, annots: list[dict], outputs: dict, xp: Ex
     st = dict(run_status)
     st.update(status=res["status"], kind=res["kind"], reasons=list(res["reasons"]))
     st["exit_code"] = exit_code(st["status"], xp)
-    if xp.kind_of_status.get(st["status"]) not in (None, st["kind"]):
+    if xp.kind_of_status.get(st["status"]) not in (None, st["kind"]) and not (st["status"] == "complete" and st["kind"] in ("linear", "circles+linear")):
         st.setdefault("warnings", []).append(f"kind {st['kind']} differs from the DESIGN 7 table ({xp.kind_of_status[st['status']]})")
     st["replicons"] = [replicon_row(r) for r in res["replicons"]]
     st["n_circles"] = sum(r["verdict"] == "circle" for r in res["replicons"])

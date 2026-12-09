@@ -138,13 +138,21 @@ def export_run(out, prefix: str, p: Params, res: dict, run_status: dict, rec: di
                 outputs["mt_circles"].append(f"mt_circles/{name}{ext}")
             units.append({"name": name, "seq": r["seq"], "annot": a, "depth": r["depth"], "reason": "", "circular": True,
                           "kind": "circle", "orig_id": r["id"], "gc_text": gc})
-    write_fasta(out / f"{pre}_mt_circles.fasta", recs, width=80)
-    lin = [r for r in partial if r["reason"] == "linear_molecule"]
-    cont = [r for r in partial if r["reason"] != "linear_molecule"]
+    lin = [r for r in partial if r["verdict"] == "linear_molecule" or r["reason"] == "linear_molecule"]
+    cont = [r for r in partial if r not in lin]
+    if circles or not lin:                       # a linear-only run writes no empty _mt_circles.fasta
+        write_fasta(out / f"{pre}_mt_circles.fasta", recs, width=80)
+    if lin:                                      # T15a / PLAN 10.4: linear_molecule main mt, circular=no
+        lrecs = []
+        for i, r in enumerate(lin, 1):
+            nm = f"{pre}_mt_linear_{i}" if len(lin) > 1 else f"{pre}_mt_linear"
+            lrecs.append((f"{nm} circular=no length={r['length']} depth={r['depth']} rel_copy={r['rel_copy']} "
+                          f"evidence={stt.evidence_text(r, no_reads)} gene_completeness={stt.gene_text(r['gene_completeness'])}{_path_field(r)}", r["seq"]))
+        write_fasta(out / f"{pre}_mt_linear.fasta", lrecs, width=80)
     for grp, stem, kind in ((cont, f"{pre}_mtDNA_contig", "contig"), (lin, f"{pre}_mt_linear", "linear")):
         for i, r in enumerate(grp, 1):
             name = f"{stem}_{i}" if len(grp) > 1 else stem
-            a = _annotate_unit(wd, name, r["seq"], mode, "linear", p, xp, annots) if (circles or p.annotate_partial) else None
+            a = _annotate_unit(wd, name, r["seq"], mode, "linear", p, xp, annots) if (circles or kind == "linear" or p.annotate_partial) else None
             if a is not None:
                 units.append({"name": name, "seq": r["seq"], "annot": a, "depth": r["depth"], "reason": r["reason"],
                               "circular": False, "kind": kind, "orig_id": r["id"], "gc_text": stt.gene_text(r["gene_completeness"])})
