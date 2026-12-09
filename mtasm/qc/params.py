@@ -49,12 +49,14 @@ class QcParams:
     min_read_id: float = 0.90           # alignments below this identity are counted as divergent reads only
     zero_gap_min: int = 50              # zero-coverage run (bp) = zero_cov_gap ...
     zero_gap_med: float = 10.0          # ... only when the median depth is at least this
+    zero_gap_low_min: int = 200         # 5x <= median &lt; zero_gap_med: a zero-coverage run &gt;= this = gap_unchecked_depth (unverified)
     low_cov_frac: float = 0.2           # low_cov_region: depth < frac x median over >= low_cov_len bp (warning)
     low_cov_len: int = 500
     high_cov_frac: float = 3.0          # high_cov_region: depth > frac x median over >= high_cov_len bp (warning)
     high_cov_len: int = 1000
     divergence_warn: float = 0.02       # median read divergence above this = high_read_divergence (warning)
-    junction_med: float = 10.0          # circular_unsupported only when the median depth is at least this
+    junction_med: float = 10.0          # circular_unsupported / uncrossed_join only when the median depth is at least this; below it
+                                        # (median >= qc_min_depth) they become circular_unchecked_depth / join_unchecked_depth (unverified)
     indel_min: int = 20                 # cs indels >= this (bp) are clustered
     indel_merge: int = 10               # cluster: positions within +-this ...
     indel_len_tol: float = 0.1          # ... and lengths within +-this fraction
@@ -69,7 +71,7 @@ class QcParams:
     bp_merge: int = 20
     low_band_frac: float = 0.6          # 5-20x: indel / breakpoint support fraction becomes this
     edit_density: float = 1.0           # consensus edit events per kb above this = consensus_errors (warning)
-    cross_flank: int = 100              # uncrossed_join: no read covers pos +- this (depth > 0 there, median >= junction_med)
+    cross_flank: int = 100              # uncrossed_join: no read covers pos +- this (depth > 0 there; misassembly at median >= junction_med)
     frame_group: int = 30               # indel events in one PCG within this (bp) of each other are one frame edit, flagged when net delta % 3 != 0
     linear_overhang: int = 100          # read running this far past a linear end = overhang read
     linear_cross: int = 3               # linear_broken: overhang reads >= max(linear_cross, linear_cross_frac x reads at that end)

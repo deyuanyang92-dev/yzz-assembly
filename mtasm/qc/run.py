@@ -328,7 +328,10 @@ def run_qc(files: list, outdir, taxon: str | None = None, gencode: int | None = 
                                      "struct": {"overlap": s.overlap, "overlap_identity": s.overlap_identity,
                                                 "overlap_method": s.overlap_method, "trimmed_length": s.trimmed_length, "concatemer": s.concatemer,
                                                 "dimer": s.dimer, "period": s.period, "copies": s.copies, "itr": s.itr},
-                                     "ref": e.ref, "depth": e.depth, "reads": e.reads.as_dict() if e.reads is not None else None})
+                                     "ref": e.ref, "depth": e.depth, "reads": e.reads.as_dict() if e.reads is not None else None,
+                                     "skipped_checks": (list(e.reads.skipped_checks) if e.reads is not None
+                                                        else (["all read checks (no reads mapped)"] if reads_doc["checked"] else
+                                                              ["all read checks (no --reads)"]))})
             rv = e.reads
             rc = ",".join(r.code for r in e.reasons)
             seq_rows.append([label, e.name, e.length, e.declared, e.cls, e.status, rc or "-", f"{len(g.pcg)}/{g.n_expected}",

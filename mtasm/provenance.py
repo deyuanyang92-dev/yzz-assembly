@@ -11,7 +11,9 @@ from pathlib import Path
 
 PKG = Path(__file__).resolve().parent
 # not part of any stage's code hash: only export / timing / cache decision / CLI parsing; none can change a cached stage's result
-UNSTAGED_CODE = ("__init__.py", "__main__.py", "cli.py", "config.py", "stage.py", "profile.py", "table.py", "provenance.py", "export/*")
+# qc/*: mtasm qc runs after export (CLI) with its own sub-stage cache (qc/run.py); no stage imports it (tests/mtasm/test_qc_steps34.py)
+UNSTAGED_CODE = ("__init__.py", "__main__.py", "cli.py", "config.py", "stage.py", "profile.py", "table.py", "provenance.py", "export/*",
+                 "qc/*")
 # each stage's own entry files; the stage's set = the in-package import closure of its entries (AST, function-level imports included),
 # without UNSTAGED_CODE. Globs (fnmatch on the path relative to the package, '/' separated) are expanded first.
 STAGE_CODE_ENTRIES = {

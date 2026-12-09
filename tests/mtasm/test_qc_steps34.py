@@ -309,9 +309,10 @@ def test_qchook_records(tmp_path, monkeypatch):
 
     monkeypatch.setattr(qcrun, "run_qc", fake_run_qc)
     st = {"status": "complete", "evidence": {}}
-    qchook.run(tmp_path, "X", P, res, st, reads=str(tmp_path / "gone.fq"), fallback=[str(tmp_path / "in.fa")])
+    (tmp_path / "in.fq").write_text("@r\nACGT\n+\nIIII\n")
+    qchook.run(tmp_path, "X", P, res, st, reads=[str(tmp_path / "in.fq"), str(tmp_path / "gone.fq")])
     assert st["qc_status"] == "pass" and st["status"] == "complete" and st["evidence"]["qc"]["main"] == "X_mt_circle_1"
-    assert seen["reads"] == []                                    # sample gone and fallback missing -> no reads (unverified), no crash
+    assert seen["reads"] == [str(tmp_path / "in.fq")]             # missing read file dropped (warning), no crash
 
     def boom(*a, **k):
         raise RuntimeError("x")
@@ -323,3 +324,69 @@ def test_qchook_records(tmp_path, monkeypatch):
     st3 = {"evidence": {}}
     qchook.run(tmp_path, "X", P, {"replicons": []}, st3)
     assert st3["qc_status"] == "no_output"
+
+
+def test_low_depth_checks_not_silent():
+    """H1 (REVIEW_asmqc34): at 5 <= median < 10 a junction with no spanning read, a zero-coverage gap and a two-molecule-end join are
+    never a silent pass: each gives an unverified *_unchecked_depth reason and qc records skipped_checks."""
+    L, seq = 15000, rnd(15000, 11)
+    # 7x, no read crosses the junction
+    res, e = judge(seq, [aln(f"r{i}", 50 + (i * 337) % (L - 4100), [("=", 4000)], L) for i in range(24)])
+    assert 5 <= e.depth < 10 and e.reads.span_reads == 0
+    assert res["status"] == "unverified" and "circular_unchecked_depth" in codes(res)
+    assert any("circular_unsupported" in s for s in e.reads.skipped_checks)
+    # 6x, 7000-7200 not covered
+    res, e = judge(seq, tiled(L, 30, skip=lambda s: (s < 7200 and s + 4000 > 7000)))
+    assert 5 <= e.depth < 10 and e.reads.span_reads >= 2 and e.reads.zero_gaps == []
+    assert res["status"] == "unverified" and codes(res) == {"gap_unchecked_depth"}
+    assert any(s.startswith("zero_cov_gap") for s in e.reads.skipped_checks)
+    # 6x, two molecule ends joined at 6000: 4 reads end there, 4 start there, none crosses
+    j = 6000
+    base = [a for a in tiled(L, 30) if not (a.tstart < j - 50 and a.tend > j + 50) and not (a.tend > L and a.tend - L > j - 50)]
+    pafs = base + [aln(f"l{i}", j - 3000 + i * 10, [("=", 3000 - i * 10)], L) for i in range(4)] + \
+        [aln(f"r{i}", j, [("=", 2500 + i * 10)], L) for i in range(4)]
+    res, e = judge(seq, pafs)
+    assert 5 <= e.depth < 10 and res["status"] == "unverified" and codes(res) == {"join_unchecked_depth"}
+    # 7x with reads through the junction: judged normally, no unchecked_depth reason for it
+    res, e = judge(seq, tiled(L, 26, seed=5))
+    assert 5 <= e.depth < 10 and e.reads.span_reads >= 2
+    assert not codes(res) & {"circular_unchecked_depth", "join_unchecked_depth", "circular_unsupported"}
+    # >= 10x: unchanged (fatal codes, no unchecked_depth)
+    res, e = judge(seq, [aln(f"r{i}", 50 + (i * 337) % (L - 4100), [("=", 4000)], L) for i in range(30)])
+    assert e.depth >= 10 and "circular_unsupported" in codes(res) and not codes(res) & set(verdict.UNCHECKED_DEPTH)
+
+
+def test_qc_after_run_and_unstaged(tmp_path, monkeypatch):
+    """M1 / M2 (REVIEW_asmqc34): qc runs after the pipeline from the CLI on the user's read files; pipeline.py never calls it, and no
+    cached pipeline stage depends on qc code (qc/* is unstaged)."""
+    import json
+    from pathlib import Path
+    from mtasm import provenance
+    root = Path(provenance.PKG)
+    src = (root / "pipeline.py").read_text()
+    assert "qchook" not in src and "qc=" not in src
+    files = provenance._all_files(root)
+    for f in files:
+        if not provenance._unstaged(f):
+            assert not any(x.startswith("qc/") for x in provenance._imports(root, f, set(files))), f
+    assert all(not f.startswith("qc/") for fs in provenance.stage_code_files().values() for f in fs)
+    seen = {}
+
+    def fake_run_qc(files, outdir, **kw):
+        seen.update(kw)
+        return {"status": "unverified", "runs": {"X": {"reasons": [], "summary": {}}}, "reads": {"checked": True, "source": kw["reads"]}}, 2
+
+    monkeypatch.setattr(qcrun, "run_qc", fake_run_qc)
+    assert qchook.after_run(tmp_path, P, reads=[]) is None                       # not a run dir
+    (tmp_path / "work" / "core").mkdir(parents=True)
+    (tmp_path / "work" / "core" / "result.json").write_text(json.dumps({"replicons": [{"verdict": "circle", "seq": rnd(15000, 1),
+                                                                                        "reason": "", "id": "c1"}]}))
+    (tmp_path / "status.json").write_text(json.dumps({"status": "error", "prefix": "X", "evidence": {}}))
+    assert qchook.after_run(tmp_path, P, reads=[]) is None                       # failed run: no qc
+    (tmp_path / "status.json").write_text(json.dumps({"status": "complete", "prefix": "X", "evidence": {}, "export": {}}))
+    rd = tmp_path / "raw.fq"
+    rd.write_text("@r\\nACGT\\n+\\nIIII\\n")
+    ev = qchook.after_run(tmp_path, P, reads=[str(rd)], resume=True)
+    st = json.loads((tmp_path / "status.json").read_text())
+    assert ev["status"] == "unverified" and st["qc_status"] == "unverified" and st["status"] == "complete"
+    assert seen["reads"] == [str(rd)] and seen["resume"] is True and st["evidence"]["qc"]["reads_source"] == [str(rd)]

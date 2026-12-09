@@ -33,8 +33,9 @@ def build_parser() -> argparse.ArgumentParser:
                        help="auto (default): Mitom when installed, else fast (uncurated PCG + rRNA only, INFO + status warning); mitom: required, exit 2 when missing; fast: never call Mitom")
         p.add_argument("--prefix", default=None)
         p.add_argument("--no-qc", action="store_true",
-                       help="skip the qc stage after export (default: on; mtasm qc of the exported replicons with the run's reads, "
-                            "OUT/qc/qc.json, status.json qc_status + evidence.qc; never changes the run's status / exit code)")
+                       help="skip the qc stage after export (default: on; mtasm qc of the exported replicons with qc's own fixed-seed sample "
+                            "of the input reads, OUT/qc/qc.json, status.json qc_status + evidence.qc; never changes the run's status / "
+                            "exit code). With --no-qc nothing qc-related is run or written")
         p.add_argument("--max-cpu-sec", type=float, default=None)
         p.add_argument("--syncasm-threads", default="auto", help="auto (1 thread on small inputs, -t on big ones) or N; 1 = pre-S10 behaviour")
         p.add_argument("--annotate-partial", action="store_true", help="also annotate partial / linear replicons when no circle was found (default: skipped, saves CPU)")
@@ -345,6 +346,15 @@ def cmd_dbcheck(args) -> int:
     return 1 if fl else 0
 
 
+def _post_qc(args, p, reads: list) -> None:
+    """qc stage after a reads / contigs run (DESIGN_asmqc 6.3; --no-qc: nothing is run or written). qc samples the user's own read
+    files (export/qchook.py); it never changes the run's exit code."""
+    if args.no_qc:
+        return
+    from .export import qchook
+    qchook.after_run(args.outdir, p, reads=reads, resume=args.resume or args.resume_ignore_code, ignore_code=args.resume_ignore_code)
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     if getattr(args, "resume_ignore_code", False) and not args.resume:
@@ -382,9 +392,11 @@ def main(argv=None) -> int:
         p.sample_backend, p.sample_decomp = args.sample_backend, args.sample_decomp
         if args.sample_gb is not None:
             p.max_input_bases = int(args.sample_gb * 1e9)
-        return pipeline.run_reads(args.input, args.outdir, p, resume=args.resume, keep_work=args.keep_work, keep=args.keep,
-                                  prefix=args.prefix, assembler=args.assembler, seed_mode=args.seed, annotate=args.annotate,
-                                  profile=args.profile, resume_ignore_code=args.resume_ignore_code, qc=not args.no_qc)
+        rc = pipeline.run_reads(args.input, args.outdir, p, resume=args.resume, keep_work=args.keep_work, keep=args.keep,
+                                prefix=args.prefix, assembler=args.assembler, seed_mode=args.seed, annotate=args.annotate,
+                                profile=args.profile, resume_ignore_code=args.resume_ignore_code)
+        _post_qc(args, p, list(args.input))
+        return rc
     if args.cmd == "export":
         from . import pipeline
         return pipeline.run_export(args.rundir, args.annotate, args.prefix, args.taxon, args.gencode, args.threads)
@@ -396,8 +408,10 @@ def main(argv=None) -> int:
         if args.gencode is not None:
             p.gencode = p.gencode_user = args.gencode
         p.annotate_partial = args.annotate_partial
-        return pipeline.run_contigs(args.input, args.outdir, p, reads=(args.reads or None), resume=args.resume,
-                                    keep_work=args.keep_work, keep=args.keep, prefix=args.prefix, annotate=args.annotate,
-                                    profile=args.profile, resume_ignore_code=args.resume_ignore_code, qc=not args.no_qc)
+        rc = pipeline.run_contigs(args.input, args.outdir, p, reads=(args.reads or None), resume=args.resume,
+                                  keep_work=args.keep_work, keep=args.keep, prefix=args.prefix, annotate=args.annotate,
+                                  profile=args.profile, resume_ignore_code=args.resume_ignore_code)
+        _post_qc(args, p, list(args.reads or []))
+        return rc
     print(f"mtasm {args.cmd}: not implemented yet", file=sys.stderr)
     return 3

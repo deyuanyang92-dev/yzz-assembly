@@ -22,6 +22,8 @@ CODE_CLASS = {"foreign": "T", "pcg_missing": "T",
               "concatemer": "S", "overlap_untrimmed": "S",
               "zero_cov_gap": "R", "junction_conflict": "R", "circular_unsupported": "R", "indel_cluster": "R", "breakpoint": "R",
               "uncrossed_join": "R", "consensus_frameshift": "R", "linear_broken": "R"}
+# 5 <= median < 10 (H1, REVIEW_asmqc34): checks that cannot be decided at this depth give an unverified reason, never a silent pass
+UNCHECKED_DEPTH = ("circular_unchecked_depth", "gap_unchecked_depth", "join_unchecked_depth")
 
 
 def worst(statuses) -> str:
@@ -188,6 +190,9 @@ def read_reasons(e: SeqEv, p: Params, qp: QcParams) -> list:
         dep = None if r is None else r.depth_median
         return [Reason("unchecked_low_depth", n, dep, f"median depth<{qp.qc_min_depth}: read checks skipped", "unverified")]
     med = r.depth_median
+    if r.low_depth_gaps:
+        out.append(Reason("gap_unchecked_depth", n, r.low_depth_gaps[:10],
+                          f">={qp.zero_gap_low_min}bp with 0 reads at median<{qp.zero_gap_med}: gap or sampling dropout", "unverified"))
     if r.zero_gaps:
         out.append(Reason("zero_cov_gap", n, r.zero_gaps[:10], f">={qp.zero_gap_min}bp with 0 reads (median>={qp.zero_gap_med})", "incomplete"))
     if r.low_cov:
@@ -204,6 +209,9 @@ def read_reasons(e: SeqEv, p: Params, qp: QcParams) -> list:
         elif r.span_reads < p.span_min_reads and med >= qp.junction_med:
             out.append(Reason("circular_unsupported", n, jv, f"declared circular, <{p.span_min_reads} spanning reads (median>={qp.junction_med})",
                               "incomplete"))
+        elif r.span_reads < p.span_min_reads:
+            out.append(Reason("circular_unchecked_depth", n, {**jv, "median": med},
+                              f"declared circular, <{p.span_min_reads} spanning reads at median<{qp.junction_med}", "unverified"))
     else:
         t = r.topology_reads
         lin = dict(r.linear or {})
@@ -233,7 +241,11 @@ def read_reasons(e: SeqEv, p: Params, qp: QcParams) -> list:
     for b in r.breakpoints:
         out.append(Reason("breakpoint", n, b, f"clips>={qp.bp_clip}bp, support>=max({qp.bp_support},frac x cover)", "misassembly"))
     for u in r.uncrossed:
-        out.append(Reason("uncrossed_join", n, u, f"no read crosses pos +-{qp.cross_flank}bp (depth>0, median>={qp.junction_med})", "misassembly"))
+        if med >= qp.junction_med:
+            out.append(Reason("uncrossed_join", n, u, f"no read crosses pos +-{qp.cross_flank}bp (depth>0, median>={qp.junction_med})", "misassembly"))
+        else:
+            out.append(Reason("join_unchecked_depth", n, u, f"no read crosses pos +-{qp.cross_flank}bp, read ends pile up on both sides, "
+                              f"median<{qp.junction_med}", "unverified"))
     if r.frame_edits:
         out.append(Reason("consensus_frameshift", n, r.frame_edits[:10], "read consensus changes the frame inside a PCG", "misassembly"))
     if r.edit_density > qp.edit_density:

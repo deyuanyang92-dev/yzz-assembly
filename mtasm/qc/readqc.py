@@ -126,7 +126,9 @@ class ReadEv:
     linear: dict | None = None      # per-end counts
     indel_clusters: list = field(default_factory=list)
     breakpoints: list = field(default_factory=list)
-    uncrossed: list = field(default_factory=list)      # internal joins no read crosses (reads end on both sides, unclipped)
+    uncrossed: list = field(default_factory=list)      # internal joins no read crosses (alignment ends pile up on both sides; clips not checked)
+    low_depth_gaps: list = field(default_factory=list)  # qc_min_depth <= median < zero_gap_med: zero-coverage runs >= zero_gap_low_min
+    skipped_checks: list = field(default_factory=list)  # read checks not done (or weakened) at this depth (DESIGN 3.3 / 3.8)
     edits: int = 0                  # consensus edit events (a deletion run = 1)
     edit_density: float = 0.0       # per kb
     frame_edits: list = field(default_factory=list)
@@ -436,6 +438,7 @@ def analyze(seq: str, declared: str, pafs: list, ext_len: int, hits: list, p: Pa
         ev.divergence = round(dv[len(dv) // 2], 5)
     ev.band = "none" if med < qp.qc_min_depth else "low" if med < qp.qc_target_depth else "normal"
     if ev.band == "none":
+        ev.skipped_checks = [f"all read checks (median<{qp.qc_min_depth})"]
         return ev
     frac_i = qp.low_band_frac if ev.band == "low" else qp.indel_frac
     frac_b = qp.low_band_frac if ev.band == "low" else qp.bp_frac
@@ -445,8 +448,12 @@ def analyze(seq: str, declared: str, pafs: list, ext_len: int, hits: list, p: Pa
     if linear:
         mask_ends[:p.end_zone] = True
         mask_ends[max(0, L - p.end_zone):] = True
+    zero = _runs((cov == 0) & ~mask_ends, not linear)
     if med >= qp.zero_gap_med:
-        ev.zero_gaps = [r for r in _runs((cov == 0) & ~mask_ends, not linear) if _rlen(r, L) >= qp.zero_gap_min]
+        ev.zero_gaps = [r for r in zero if _rlen(r, L) >= qp.zero_gap_min]
+    else:                                   # 5-10x: short dropouts are expected; only long runs are reported, as unverified
+        ev.low_depth_gaps = [r for r in zero if _rlen(r, L) >= qp.zero_gap_low_min]
+        ev.skipped_checks.append(f"zero_cov_gap (median<{qp.zero_gap_med}): runs >={qp.zero_gap_low_min}bp reported as gap_unchecked_depth")
     ev.low_cov = [r for r in _runs((cov < qp.low_cov_frac * med) & (cov > 0) & ~mask_ends, not linear) if _rlen(r, L) >= qp.low_cov_len]
     ev.high_cov = [r for r in _runs(cov > qp.high_cov_frac * med, not linear) if _rlen(r, L) >= qp.high_cov_len]
     # junction (k*L in the extended reference)
@@ -462,8 +469,11 @@ def analyze(seq: str, declared: str, pafs: list, ext_len: int, hits: list, p: Pa
         ev.topology_reads = "circular" if spanned else "unresolved"
     ev.indel_clusters = _indel_clusters(seq, keep, cov, frac_i, circular_ext, qp)
     ev.breakpoints = _breakpoints(keep, L, ext_len, cov, frac_b, linear, p, qp)
-    if med >= qp.junction_med:
-        ev.uncrossed = _uncrossed(keep, L, cov, spanned, ev.breakpoints, p, qp)
+    ev.uncrossed = _uncrossed(keep, L, cov, spanned, ev.breakpoints, p, qp)
+    if med < qp.junction_med:
+        ev.skipped_checks.append(f"uncrossed_join (median<{qp.junction_med}): joins reported as join_unchecked_depth")
+        if declared == "circular" and not spanned and not ev.clip_conflict:
+            ev.skipped_checks.append(f"circular_unsupported (median<{qp.junction_med}): reported as circular_unchecked_depth")
     n_ev, ev.frame_edits = _consensus(seq, edits, hits or [], set(p.pcg_names), qp.frame_group)
     ev.edits = n_ev
     ev.edit_density = round(n_ev / (L / 1000.0), 3)
