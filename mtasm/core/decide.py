@@ -8,7 +8,7 @@ Length outside [screen_min, screen_max] is a warning only.
 from __future__ import annotations
 from dataclasses import dataclass, field
 from mtasm.config import Params
-from mtasm.core import circ
+from mtasm.core import circ, foreign
 from mtasm.core.paths import RepliconSet
 from mtasm.model import BRIDGE_REASONS   # low-complexity repeat (desert) not closed: repeat_unspanned | repeat_masked_broken
 
@@ -131,9 +131,12 @@ def numt_like(gene_frac: float, flank: int, depth_ratio: float | None, p: Params
     return sparse and (long_flank or length > p.max_mt_len)
 
 
-def decide(rs: RepliconSet, p: Params | None = None, has_reads: bool = True, terminal: str | None = None) -> Decision:
+def decide(rs: RepliconSet, p: Params | None = None, has_reads: bool = True, terminal: str | None = None,
+           foreign_probe=None) -> Decision:
     """rs: S6 RepliconSet. terminal: caller-detected clean terminal state used only when no mt sequence is output
-    (foreign_only | numt_only | not_found | resource_limit | error)."""
+    (foreign_only | numt_only | not_found | resource_limit | error).
+    foreign_probe: core.foreign.ForeignProbe (or a stand-in with evidence() / contained()); with it and Params.foreign_extra the
+    R1-B rules run after the NUMT rule (foreign_mt exclusion + relaxed redundancy). None = pre-R1-B behaviour."""
     p = p or Params()
     d = Decision(n_unresolved=len(rs.unresolved))
     for r in rs.replicons:
@@ -156,6 +159,8 @@ def decide(rs: RepliconSet, p: Params | None = None, has_reads: bool = True, ter
         r.verdict, r.reason = "excluded", "unassigned_circle"
         d.excluded.append(r)
     d.excluded.extend(rs.redundant)                  # S9 F: contained in an mt ring; listed, never partial
+    if foreign_probe is not None and p.foreign_extra:
+        foreign.apply(d, p, foreign_probe, has_reads)             # R1-B (PLAN_beat_himt 7.3): after numt_partial
     for r in d.mt_circles + d.mt_partial:
         L = r.best.length if r.best is not None else 0
         if L and L < p.screen_min:

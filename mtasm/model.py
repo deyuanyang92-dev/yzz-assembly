@@ -115,6 +115,7 @@ class Replicon:
     end_pileup: tuple | None = None
     depth: float = 0.0
     rel_copy: float = 0.0
+    foreign: dict = field(default_factory=dict)   # R1-B: F1-F3 evidence of a foreign_mt exclusion (core/foreign.py), else {}
     s6_reason: str | None = None  # Phase 1 #3: S6 evidence (reason, role) snapshot taken by the first decide(); later decide()
     s6_role: str | None = None    # calls start from it, so a decision never feeds on an earlier decision's output
 

@@ -93,6 +93,21 @@ class Params:
     numt_rule: str = "strict"           # R7 H2: strict = NUMT exclusion needs known depth (both > 0, < 0.5 x circle), a gene-free
                                         # flank >= numt_flank AND gene fraction < numt_gene_frac, never over linear_molecule;
                                         # "r6" = R6 rule (sparse genes OR long flank, unknown depth allowed)
+    # R1-B (PLAN_beat_himt 7.3, core/foreign.py): foreign-organism mt pieces next to a complete ring are excluded (reason foreign_mt)
+    foreign_extra: bool = True          # False = pre-R1-B behaviour (no foreign_mt exclusion, no relaxed redundancy)
+    foreign_f1_max: float = 0.05        # F1: fraction of X with nucleotide homology (asm20 + megablast pident >= foreign_f1_min_pid) to the main ring(s) must be below this
+    foreign_min_pcg: int = 2            # F2: X has blastx sites for at least this many distinct main-ring PCG genes
+    foreign_aa_max: float = 0.70        # F2: median aa identity of X's blastx sites to the main-ring proteins must be below this
+    foreign_blastp_evalue: float = 1e-3 # F2: diamond blastx --frameshift 15 --ultra-sensitive of the full X vs the main-ring PCG proteins (e-value)
+    foreign_gc_diff: float = 8.0        # F3a: |GC(X) - GC(main)| in percentage points
+    foreign_depth_ratio: float = 0.5    # F3b: depth(X) / depth(main) below this (both known)
+    foreign_in_frac: float = 0.2        # F3c: taxon vote in_frac of X below this (needs --taxon)
+    foreign_blastn_evalue: float = 1e-5 # F1: default (mega)blastn e-value (NOT -task blastn; skipped with a note when blastn is not installed)
+    foreign_f1_min_pid: float = 80.0    # F1: only blastn blocks with pident >= this (percent) count as nucleotide homology
+    foreign_main_depth_frac: float = 0.5   # a circle at >= this x the deepest circle's depth is a main ring; shallower circles are tested as X
+    redundant_ext_cov: float = 0.95     # R1-B c3 (R3 9.1): a partial covered at >= this by another sequence Z ...
+    redundant_zero_identity: float = 0.85  # ... with reads, depth(Z) > 0 and depth(Y) == 0 (no read from Y) follows Z at identity >= this
+    redundant_ext_identity: float = 0.98   # ... with depth(Y) > 0 (and <= depth(Z)), or without reads, needs identity >= this (P3 value)
     min_thread: int = 2
     conflict_frac: float = 0.3      # S5: a second partner with w >= this * best (and >= min_thread) makes the pairing ambiguous
     thread_min_rel_depth: float = 0.25   # S5: unitigs below this fraction of the base depth are ignored as leftovers (noise)
@@ -319,6 +334,10 @@ STAGE_OWN_FIELDS: dict = {
         "bubble_arm_min_shared", "graph_ring_trim", "screen_max",
         # core/decide.py
         "max_mt_len", "numt_gene_frac", "numt_flank", "numt_rule", "dimer_min_period", "dimer_identity",
+        # core/foreign.py (R1-B)
+        "foreign_extra", "foreign_f1_max", "foreign_min_pcg", "foreign_aa_max", "foreign_blastp_evalue", "foreign_gc_diff",
+        "foreign_depth_ratio", "foreign_in_frac", "foreign_blastn_evalue", "foreign_main_depth_frac", "redundant_ext_cov",
+        "redundant_ext_identity", "redundant_zero_identity", "foreign_f1_min_pid",
         # core/polish.py
         "polish_rounds", "polish_min_cov", "polish_min_frac", "polish_homopolymer_frac", "polish_hp_min_run",
         # core/canon.py

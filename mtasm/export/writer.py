@@ -113,7 +113,7 @@ def export_run(out, prefix: str, p: Params, res: dict, run_status: dict, rec: di
     no_reads = stt.no_reads_run(run_status)
     circles = [r for r in reps if r["verdict"] == "circle"]
     partial = [r for r in reps if r["verdict"] == "partial"]
-    for d in ("mt_circles", "mtgenes", "graph"):
+    for d in ("mt_circles", "mtgenes", "graph", "extras"):
         if (out / d).exists():
             shutil.rmtree(out / d)
     wd = out / "work" / "export"
@@ -152,6 +152,15 @@ def export_run(out, prefix: str, p: Params, res: dict, run_status: dict, rec: di
         info = mf.write_mtgenes(out, pre, units, p, xp)
         outputs["mtgenes"] = [str(Path(f).relative_to(out)) for f in info["files"]]
         outputs["genes"] = info["genes"]
+    fx = [r for r in reps if r.get("reason") == "foreign_mt" and r.get("seq")]       # R1-B: foreign mt, never in the mt fasta
+    outputs["extras"] = []
+    if fx:
+        from mtasm.core.foreign import evidence_text as _fx_text
+        (out / "extras").mkdir()
+        write_fasta(out / "extras" / "foreign_mt.fasta",
+                    [(f"{pre}_foreign_mt_{i} {r['id']} length={r['length']} depth={r['depth']} polished=no {_fx_text(r.get('foreign') or {})}", r["seq"])
+                     for i, r in enumerate(fx, 1)], width=80)
+        outputs["extras"].append("extras/foreign_mt.fasta")
     gi = res.get("graph") or {"written": False, "reason": "absent (run predates GFA export)"}
     run_status["graph"] = gi
     outputs["graph"] = []

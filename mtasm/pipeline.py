@@ -229,7 +229,8 @@ def _rep_dict(r, names=None, ing=None) -> dict:
     if len(segs) != len(r.best.segs):
         segs = []
     return {"id": r.id, "segs": segs, "in_graph_path": int((ing or {}).get(r.id, 0)), "seq": r.best.seq, "length": r.best.length, "graph_length": int(getattr(r, "graph_length", r.best.length)), "role": r.role, "verdict": r.verdict, "reason": r.reason,
-            "depth": round(r.depth, 2), "rel_copy": round(r.rel_copy, 3), "circular": c.circular, "method": c.method,
+            "depth": round(r.depth, 2), "rel_copy": round(r.rel_copy, 3), "circular": c.circular,
+            **({"foreign": r.foreign} if getattr(r, "foreign", None) else {}), "method": c.method,
             "span_reads": c.span_reads, "inverted_terminal": getattr(c, "inverted_terminal", 0), "repcheck": r.repcheck, "gene_completeness": r.gene_completeness,
             "n_genes": len(r.best.genes), "canon": getattr(r, "canon", ""),
             "variants": [{k: v for k, v in x.items()} for x in r.variants if isinstance(x, dict)],
@@ -245,6 +246,14 @@ def _repeat_variant(q: dict) -> dict:
         alt += ";heterogeneous"
     return {"pos": q.get("start", 0), "ref": f"{q.get('start', '')}-{q.get('end', '')}", "alt": alt, "freq": "",
             "reads": q.get("n_span", 0), "type": "repeat_fill" if q.get("filled") else q.get("kind", "repeat_unspanned")}
+
+
+def _foreign_probe(p: Params, wd):
+    """R1-B: tool-backed evidence for decide's foreign_mt / relaxed-redundancy rules (None with --no-foreign-extra)."""
+    if not p.foreign_extra:
+        return None
+    from mtasm.core.foreign import ForeignProbe
+    return ForeignProbe(p, Path(wd) / "foreign")
 
 
 def _core(run: Run, reads: str, assembler: str, comps_cache: dict, outjson: Path, terminal: str | None):
@@ -271,7 +280,7 @@ def _core(run: Run, reads: str, assembler: str, comps_cache: dict, outjson: Path
         with prof.seg("core.replicons_circ"):
             rs = paths.replicons(cands, reads, p, workdir=wd, unresolved=unres)
         with prof.seg("core.decide"):
-            dec = dc.decide(rs, p, has_reads=True)
+            dec = dc.decide(rs, p, has_reads=True, foreign_probe=_foreign_probe(p, wd))
         reps = dec.mt_circles + dec.mt_partial
         for r in reps:                                # bridge repfill / repeat_unspanned records -> variants.tsv rows
             for q in r.best.repeat_fill:
@@ -637,7 +646,7 @@ def _core_graph(run: Run, g, contigs: dict | None, reads, outjson: Path, utg_src
     else:
         rs = paths.RepliconSet(unresolved=list(unres))
     with prof.seg("core.decide"):
-        dec = dc.decide(rs, p, has_reads=has_reads, terminal=terminal)
+        dec = dc.decide(rs, p, has_reads=has_reads, terminal=terminal, foreign_probe=_foreign_probe(p, wd))
     reps = dec.mt_circles + dec.mt_partial
     graph = {"written": False, "reason": "fasta_input" if g is None else (f"terminal:{terminal}" if not reps else "")}
     if g is not None and reps:

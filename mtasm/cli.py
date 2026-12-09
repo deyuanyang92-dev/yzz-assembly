@@ -42,6 +42,9 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--profile", action="store_true", help="record per-segment wall / CPU / peak RSS (status.json 'profile', profile.md); results unchanged")
         p.add_argument("--repeat-mask", choices=["auto", "off", "always"], default="auto",
                        help="lowcx syncmer masking (DESIGN_repeat_span): auto (default) reruns the sDBG masked only when no ring closed and keeps it only when better; off = pre-repeat-span behaviour (also no ITR span count)")
+        p.add_argument("--foreign-extra", dest="foreign_extra", action="store_true", default=True,
+                       help="R1-B (default on): a non-main replicon that is nucleotide-unrelated to the complete ring, has same-named PCGs <70%% aa identical and differs in GC / depth / taxon is written to extras/foreign_mt.fasta (reason foreign_mt) and does not count in status; --no-foreign-extra = old behaviour")
+        p.add_argument("--no-foreign-extra", dest="foreign_extra", action="store_false", help=argparse.SUPPRESS)
         p.add_argument("--no-repfill", action="store_true", help="do not replace a masked ring's repeat with the median spanning read")
         p.add_argument("--no-itr-span-check", action="store_true",
                        help="do not count reads across the inverted terminal repeat of a linear replicon (diagnosis only; off with --repeat-mask off)")
@@ -388,6 +391,7 @@ def main(argv=None) -> int:
         p.repeat_mask, p.repfill = args.repeat_mask, not args.no_repfill
         p.linear_solver = args.linear_solver == "on"
         p.itr_span_check = not args.no_itr_span_check and args.repeat_mask != "off"
+        p.foreign_extra = args.foreign_extra
         if args.syncasm_fallback_gb is not None:
             p.syncasm_fallback_gb = args.syncasm_fallback_gb
         if args.syncasm_gb is not None:
@@ -411,6 +415,7 @@ def main(argv=None) -> int:
         if args.gencode is not None:
             p.gencode = p.gencode_user = args.gencode
         p.annotate_partial = args.annotate_partial
+        p.foreign_extra = args.foreign_extra
         rc = pipeline.run_contigs(args.input, args.outdir, p, reads=(args.reads or None), resume=args.resume,
                                   keep_work=args.keep_work, keep=args.keep, prefix=args.prefix, annotate=args.annotate,
                                   profile=args.profile, resume_ignore_code=args.resume_ignore_code)
