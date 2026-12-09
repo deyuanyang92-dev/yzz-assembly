@@ -79,35 +79,48 @@ def candidates_from_sdbg(results, p: Params, reads=None, workdir=None):
     cands, unres = [], []
     for r in results:
         c = r.comp
-        if r.status == "ring":
-            seq = spell_unitig(c.sdbg, c.uids[0])
+        rf = getattr(r, "repeat_fill", None) or getattr(r, "repeat_diag", None) or []   # sdbg/bridge.py records
+        if r.status in ("ring", "resolved") and getattr(r, "repeat_unspanned", False):
+            seq = r.fill_seq                          # repfill: the desert has < span_min_reads spanning reads -> cut out, partial
+            unres.append({"ell": r.ell, "reason": "repeat_unspanned", "n_unresolved": 1, "length": len(seq)})
+            if len(seq) >= p.cand_min_len:
+                cands.append(PathCand(id=f"c{len(cands)}", seq=seq, length=len(seq), steps=[(c.uids[0], 0)], kind="unresolved_part",
+                                      depth=c.sdbg.uts[c.uids[0]].depth, source="sdbg", reason="repeat_unspanned",
+                                      segs=[(f"{c.sdbg.tag}.{c.uids[0]}", "+")], repeat_fill=rf))
+        elif r.status == "ring":
+            seq = getattr(r, "fill_seq", None) or spell_unitig(c.sdbg, c.uids[0])
             if seq:
                 cands.append(PathCand(id=f"c{len(cands)}", seq=seq, length=len(seq), steps=[(c.uids[0], 0)],
                                       circular_graph=True, kind="ring", depth=c.sdbg.uts[c.uids[0]].depth, source="sdbg",
-                                      segs=[(f"{c.sdbg.tag}.{c.uids[0]}", "+")]))
+                                      segs=[(f"{c.sdbg.tag}.{c.uids[0]}", "+")], repeat_fill=rf))
         elif r.status == "resolved" and r.seq:
             g = c.sdbg
-            cands.append(PathCand(id=f"c{len(cands)}", seq=r.seq, length=len(r.seq), steps=[(o >> 1, o & 1) for o in r.path],
+            rseq = getattr(r, "fill_seq", None) or r.seq
+            cands.append(PathCand(id=f"c{len(cands)}", seq=rseq, length=len(rseq), steps=[(o >> 1, o & 1) for o in r.path],
                                   circular_graph=True, kind="resolved", repeats=path_repeats(g, r.path, r.visits),
                                   depth=r.base_depth, source="sdbg",
-                                  segs=[(f"{g.tag}.{o >> 1}", "+" if o & 1 == 0 else "-") for o in r.path]))
+                                  segs=[(f"{g.tag}.{o >> 1}", "+" if o & 1 == 0 else "-") for o in r.path], repeat_fill=rf))
         elif r.status == "simple":
             for u in sorted(c.uids, key=lambda x: -len(c.sdbg.uts[x].path)):
                 seq = spell_unitig(c.sdbg, u)
                 x = _circ_or_linear(f"c{len(cands)}", seq, c.sdbg.uts[u].depth, p, "sdbg", [(u, 0)],
                                    segs=[(f"{c.sdbg.tag}.{u}", "+")]) if seq else None
                 if x is not None:
+                    if rf and x.kind in _LINEAR_KINDS:  # bridge: a dead end of this piece runs into an unspanned desert
+                        x.reason, x.repeat_fill = "repeat_unspanned", rf
                     cands.append(x)
         elif r.status == "unresolved":
-            unres.append({"ell": r.ell, "reason": r.reason, "n_unresolved": len(r.unresolved), "length": c.total_len if c else 0})
             why = (r.reason or "repeat_conflict") if p.unres_reason_passthrough else "repeat_conflict"
+            if rf:
+                why = "repeat_unspanned"
+            unres.append({"ell": r.ell, "reason": why if rf else r.reason, "n_unresolved": len(r.unresolved), "length": c.total_len if c else 0})
             if c is not None:
                 for u in c.uids:
                     seq = spell_unitig(c.sdbg, u)
                     if seq and len(seq) >= p.cand_min_len:
                         cands.append(PathCand(id=f"c{len(cands)}", seq=seq, length=len(seq), steps=[(u, 0)], kind="unresolved_part",
                                               depth=c.sdbg.uts[u].depth, source="sdbg", reason=why,
-                                              segs=[(f"{c.sdbg.tag}.{u}", "+")]))
+                                              segs=[(f"{c.sdbg.tag}.{u}", "+")], repeat_fill=rf))
     if reads is not None:
         cands = join_linear(cands, reads, p, workdir)
     return cands, unres
@@ -579,6 +592,9 @@ def replicons(cands: list, reads, p: Params | None = None, genes=None, workdir=N
         else:
             r.circ = circ.circ_evidence(c.seq, None, p)
             r.reason, r.end_pileup = circ.linear_class(c.length, pf, r.circ, p, seq=c.seq)
+            if p.itr_span_check and r.circ.inverted_terminal and rl:   # DESIGN_repeat_span 7: diagnosis only
+                from mtasm.sdbg.bridge import itr_end_span
+                r.circ.itr_span = itr_end_span(c.seq, r.circ.inverted_terminal, rl, p)
             if c.reason:
                 r.reason = c.reason              # unresolved_part: repeat_conflict; unjoined fragment: circ_unverified
             r.verdict = "partial"

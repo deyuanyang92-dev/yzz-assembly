@@ -444,13 +444,14 @@ def _is_dup(a, sa, b, sb, p: Params) -> bool:
     return abs(la - lb) <= p.sdbg_dup_len_tol * max(la, lb) and len(sa & sb) / max(1, len(sa | sb)) >= p.sdbg_dup_jaccard
 
 
-def assemble(reads, p: Params | None = None, depth=None) -> list:
+def assemble(reads, p: Params | None = None, depth=None, sketches=None) -> list:
     """Components of the sDBG at the first ell. Branching components are refined at larger ell (all-or-nothing per level)
     and, with p.sdbg_harvest, additionally searched for rings at every larger ell separately (S4b F1: no single ell suits
-    every ring of a multi-ring family); rings are de-duplicated and carry family / origin."""
+    every ring of a multi-ring family); rings are de-duplicated and carry family / origin.
+    sketches: precomputed (e.g. lowcx-masked, sdbg/bridge.py) sketches, one per read; _refine and harvest reuse them."""
     p = p or Params()
     seqs = [r if isinstance(r, str) else r.seq for r in reads]
-    sk = sketch_many(seqs, p.sync_k, p.sync_s, p.sync_delta)
+    sk = sketches if sketches is not None else sketch_many(seqs, p.sync_k, p.sync_s, p.sync_delta)
     g = SDBG(seqs, sk, p, p.sdbg_ell[0], range(len(seqs)), None if depth is None else depth, [0])   # run-local tag counter
     base = g.components()
     node_comp = {}

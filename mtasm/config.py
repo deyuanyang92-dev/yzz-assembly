@@ -178,6 +178,19 @@ class Params:
                                         # a query flank <= overlap_max run off that end; also the gap allowed at a +/- fold-back junction
     unres_reason_passthrough: bool = True   # partial3 A: unresolved_part candidates carry the thread failure reason (no_unique_start,
                                             # multi_cycle, ...; repeat_conflict when repeats failed to pair). False = always repeat_conflict
+    # repeat span (DESIGN_repeat_span_opus.md, sdbg/bridge.py). repeat_mask="off", repfill=False, itr_span_check=False = old behaviour
+    repeat_mask: str = "auto"               # off | auto (masked rerun only when a component >= cand_min_len did not ring) | always
+    lowcx_max_3mers: int = 7                # a syncmer k-mer with <= this many distinct 3-mers is low complexity (masked)
+    repeat_tandem: bool = False             # second tier: also mask in-read tandem hashes (3.3; off by default)
+    repeat_tandem_unit_max: int = 200       # ... repeated at gaps <= this (bp)
+    repeat_tandem_min_copies: int = 3       # ... >= this many times in one read
+    repeat_tandem_min_reads: int = 2        # ... in >= this many reads
+    repfill: bool = True                    # fill the repeat of a masked-sketch ring with the median spanning read (3.4)
+    repfill_min_len: int = 100              # desert (run of lowcx syncmers) minimum extent (bp)
+    repfill_flank: int = 400                # unique 25-mer anchors within this many bp on each side of a desert
+    repeat_het_min_bp: int = 50             # repeat_len_heterogeneous: max - min spanning length > max(this,
+    repeat_het_frac: float = 0.1            #   this * median)
+    itr_span_check: bool = True             # H4 linear replicons with an ITR: count reads anchored inside running to each end (diagnosis only)
     minicircle_shared_len: int = 1000
     minicircle_shared_identity: float = 0.95
     minicircle_depth_range: tuple = (0.1, 10.0)
@@ -285,6 +298,10 @@ STAGE_OWN_FIELDS: dict = {
         "sv_isoform_freq", "sv_min_len", "join_k", "join_min_len", "join_min_votes", "join_overlap_max",
         "minicircle_depth_range", "minicircle_shared_identity", "minicircle_shared_len", "redundant_cov", "redundant_identity",
         "redundant_linear", "redundant_end_slack", "unres_reason_passthrough",
+        # sdbg/bridge.py (repeat span) + the ITR span check in paths.replicons
+        "repeat_mask", "lowcx_max_3mers", "repeat_tandem", "repeat_tandem_unit_max", "repeat_tandem_min_copies",
+        "repeat_tandem_min_reads", "repfill", "repfill_min_len", "repfill_flank", "repeat_het_min_bp", "repeat_het_frac",
+        "itr_span_check",
         # core/circ.py (all of it: paths calls into circ)
         "overlap_min", "overlap_max", "overlap_identity", "tandem_min_copies", "tandem_identity", "span_anchor",
         "span_min_reads", "clip_conflict_frac", "rotate_pad", "end_pileup_min", "end_pileup_frac", "end_pileup_window",

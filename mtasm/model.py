@@ -70,6 +70,7 @@ class CircEvidence:
     period: int = 0            # tandem period (bp), 0 if none
     copies: float = 0.0
     inverted_terminal: int = 0  # H4 (DESIGN_GFA §7.2.2): inverted terminal repeat length (bp) of a linear replicon, diagnosis only
+    itr_span: dict = field(default_factory=dict)  # itr_span_check: reads anchored inside the ITR running to each end (diagnosis only)
 
 
 @dataclass
@@ -91,6 +92,7 @@ class PathCand:
     source: str = ""           # sdbg | contig
     reason: str = ""           # preset partial reason (unresolved_part: thread failure reason, repeat_conflict with unres_reason_passthrough off; circ_unverified for unjoined fragments)
     segs: list = field(default_factory=list)       # [(node_key "<tag>.<uid>", '+'|'-')] graph segments of the path (GFA export); steps is unchanged
+    repeat_fill: list = field(default_factory=list)  # sdbg/bridge.py repfill / repeat_unspanned records (empty: no desert handled)
 
 
 @dataclass

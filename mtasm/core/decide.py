@@ -15,6 +15,8 @@ TERMINAL = ("foreign_only", "numt_only", "not_found", "resource_limit", "error")
 # partial3 A: thread failure reasons an unresolved_part may carry (walks.resolve_walks, sdbg/thread.thread_sdbg) when
 # Params.unres_reason_passthrough is on; kept as they are instead of being folded into linear_or_broken.
 THREAD_REASONS = ("no_unique_start", "dead_end", "no_pair", "walk_cap", "hairpin", "multi_cycle", "unspellable")
+# sdbg/bridge.py: a low-complexity repeat (desert) with too few spanning reads to close the ring (DESIGN_repeat_span_opus.md 3.5)
+BRIDGE_REASONS = ("repeat_unspanned",)
 KIND = {"complete": "circles", "complete_with_partial": "circles+genes", "partial": "genes"}
 
 
@@ -139,7 +141,7 @@ def decide(rs: RepliconSet, p: Params | None = None, has_reads: bool = True, ter
             continue
         r.verdict = "partial"
         if r.reason not in ("linear_molecule", "broken", "linear_or_broken", "annotated_only", "low_depth", "repeat_conflict", "circ_unverified") \
-                and r.reason not in THREAD_REASONS:
+                and r.reason not in THREAD_REASONS and r.reason not in BRIDGE_REASONS:
             r.reason = "linear_or_broken"
         d.mt_partial.append(r)
     for r in rs.unassigned:

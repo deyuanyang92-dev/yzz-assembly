@@ -227,7 +227,19 @@ def _rep_dict(r, names=None, ing=None) -> dict:
             "depth": round(r.depth, 2), "rel_copy": round(r.rel_copy, 3), "circular": c.circular, "method": c.method,
             "span_reads": c.span_reads, "inverted_terminal": getattr(c, "inverted_terminal", 0), "repcheck": r.repcheck, "gene_completeness": r.gene_completeness,
             "n_genes": len(r.best.genes), "canon": getattr(r, "canon", ""),
-            "variants": [{k: v for k, v in x.items()} for x in r.variants if isinstance(x, dict)]}
+            "variants": [{k: v for k, v in x.items()} for x in r.variants if isinstance(x, dict)],
+            **({"repeat_fill": r.best.repeat_fill} if getattr(r.best, "repeat_fill", None) else {}),
+            **({"itr_span": c.itr_span} if getattr(c, "itr_span", None) else {})}
+
+
+def _repeat_variant(q: dict) -> dict:
+    """variants.tsv row of a bridge record: pos = repeat start (pre-polish ring coordinates), ref = start-end, alt = spanning
+    length min/median/max (+ ;heterogeneous), reads = n_span, type repeat_fill | repeat_unspanned."""
+    alt = f"len={q.get('len_min')}/{q.get('len_median')}/{q.get('len_max')};one_sided={q.get('n_one_sided')}"
+    if q.get("heterogeneous"):
+        alt += ";heterogeneous"
+    return {"pos": q.get("start", 0), "ref": f"{q.get('start', '')}-{q.get('end', '')}", "alt": alt, "freq": "",
+            "reads": q.get("n_span", 0), "type": "repeat_fill" if q.get("filled") else "repeat_unspanned"}
 
 
 def _core(run: Run, reads: str, assembler: str, comps_cache: dict, outjson: Path, terminal: str | None):
@@ -244,14 +256,21 @@ def _core(run: Run, reads: str, assembler: str, comps_cache: dict, outjson: Path
         if comps is None:
             with prof.seg("core.sdbg"):
                 comps = sg.assemble([r.seq for r in read_fastx(reads)], p)
+        span_info: dict = {}
         with prof.seg("core.thread_paths"):
             results = th.thread_assembly(comps, p)
+            if p.repeat_mask != "off":                # DESIGN_repeat_span: lowcx-masked rerun / repfill (sdbg/bridge.py)
+                from mtasm.sdbg import bridge
+                results, span_info = bridge.rescue(results, lambda: [r.seq for r in read_fastx(reads)], p)
             cands, unres = paths.candidates_from_sdbg(results, p, reads, wd)
         with prof.seg("core.replicons_circ"):
             rs = paths.replicons(cands, reads, p, workdir=wd, unresolved=unres)
         with prof.seg("core.decide"):
             dec = dc.decide(rs, p, has_reads=True)
         reps = dec.mt_circles + dec.mt_partial
+        for r in reps:                                # bridge repfill / repeat_unspanned records -> variants.tsv rows
+            for q in r.best.repeat_fill:
+                r.variants.append(_repeat_variant(q))
         try:                                          # GFA is a diagnostic output: a failure here never fails the assembly
             from mtasm.export import writer as _w
             rn = _w.unit_names([(r.verdict, r.reason) for r in reps], run.prefix)
@@ -277,9 +296,13 @@ def _core(run: Run, reads: str, assembler: str, comps_cache: dict, outjson: Path
             except Exception as e:
                 graph["paths_tsv_final"] = f"error: {e}"
     allr = dec.mt_circles + dec.mt_partial + dec.excluded
+    het = any(q.get("heterogeneous") for r in dec.mt_circles + dec.mt_partial for q in r.best.repeat_fill)
     res = {"decision": dec.summary(), "exit_code": dec.exit_code, "status": dec.status, "kind": dec.kind,
-           "reasons": list(dec.reasons) + (["platform_experimental:ONT"] if p.platform == "ONT" else []), "replicons": [_rep_dict(r, names, ing) for r in allr], "graph": graph, "n_unresolved": dec.n_unresolved,
+           "reasons": list(dec.reasons) + (["platform_experimental:ONT"] if p.platform == "ONT" else [])
+           + (["repeat_len_heterogeneous"] if het else []), "replicons": [_rep_dict(r, names, ing) for r in allr], "graph": graph, "n_unresolved": dec.n_unresolved,
            "length_warnings": dec.length_warnings}
+    if not terminal and span_info:
+        res["repeat_span"] = span_info
     atomic_write(outjson, json.dumps(res))
 
 
@@ -511,6 +534,8 @@ def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=F
         run.status.update(status=res["status"], kind=res["kind"], reasons=res["reasons"])
         if res["length_warnings"]:
             ev["length_warnings"] = res["length_warnings"]
+        if res.get("repeat_span"):                  # DESIGN_repeat_span: masked rerun / repfill summary (absent when off)
+            ev["repeat_span"] = res["repeat_span"]
         # ---- export
         run.status["annotate"] = annotate
         _export(run, res, rec, annotate)

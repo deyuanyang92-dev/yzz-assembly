@@ -36,6 +36,9 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--syncasm-threads", default="auto", help="auto (1 thread on small inputs, -t on big ones) or N; 1 = pre-S10 behaviour")
         p.add_argument("--annotate-partial", action="store_true", help="also annotate partial / linear replicons when no circle was found (default: skipped, saves CPU)")
         p.add_argument("--profile", action="store_true", help="record per-segment wall / CPU / peak RSS (status.json 'profile', profile.md); results unchanged")
+        p.add_argument("--repeat-mask", choices=["auto", "off", "always"], default="auto",
+                       help="lowcx syncmer masking (DESIGN_repeat_span): auto (default) reruns the sDBG masked only when no ring closed and keeps it only when better; off = pre-repeat-span behaviour")
+        p.add_argument("--no-repfill", action="store_true", help="do not replace a masked ring's repeat with the median spanning read")
         p.add_argument("--sample-workers", type=int, default=-1, help="python sampler workers: -1 auto, 0 = old serial path")
         p.add_argument("--sample-backend", choices=["c", "python"], default="c",
                        help="c (S11 default: decompressor | C filter, same reads as python) or python (S10 path)")
@@ -256,6 +259,7 @@ def main(argv=None) -> int:
         p.syncasm_threads = 0 if args.syncasm_threads == "auto" else int(args.syncasm_threads)
         p.sample_workers = args.sample_workers
         p.annotate_partial = args.annotate_partial
+        p.repeat_mask, p.repfill = args.repeat_mask, not args.no_repfill
         if args.syncasm_fallback_gb is not None:
             p.syncasm_fallback_gb = args.syncasm_fallback_gb
         if args.syncasm_gb is not None:
