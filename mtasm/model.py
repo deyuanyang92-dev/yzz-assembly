@@ -2,6 +2,10 @@
 from __future__ import annotations
 from dataclasses import dataclass, field
 
+# sdbg/bridge.py (DESIGN_repeat_span_opus.md 3.5): a low-complexity repeat (desert) the masked graph did not close.
+# repeat_unspanned: < span_min_reads reads cross it; repeat_masked_broken: reads cross it but the masked graph lost the link.
+BRIDGE_REASONS = ("repeat_unspanned", "repeat_masked_broken")
+
 
 @dataclass
 class GeneHit:

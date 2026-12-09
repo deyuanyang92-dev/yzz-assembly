@@ -178,7 +178,7 @@ class Params:
                                         # a query flank <= overlap_max run off that end; also the gap allowed at a +/- fold-back junction
     unres_reason_passthrough: bool = True   # partial3 A: unresolved_part candidates carry the thread failure reason (no_unique_start,
                                             # multi_cycle, ...; repeat_conflict when repeats failed to pair). False = always repeat_conflict
-    # repeat span (DESIGN_repeat_span_opus.md, sdbg/bridge.py). repeat_mask="off", repfill=False, itr_span_check=False = old behaviour
+    # repeat span (DESIGN_repeat_span_opus.md, sdbg/bridge.py). repeat_mask="off" = old behaviour (also skips the ITR span count, core/paths.itr_check_on)
     repeat_mask: str = "auto"               # off | auto (masked rerun only when a component >= cand_min_len did not ring) | always
     lowcx_max_3mers: int = 7                # a syncmer k-mer with <= this many distinct 3-mers is low complexity (masked)
     repeat_tandem: bool = False             # second tier: also mask in-read tandem hashes (3.3; off by default)

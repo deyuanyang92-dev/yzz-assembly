@@ -234,12 +234,12 @@ def _rep_dict(r, names=None, ing=None) -> dict:
 
 def _repeat_variant(q: dict) -> dict:
     """variants.tsv row of a bridge record: pos = repeat start (pre-polish ring coordinates), ref = start-end, alt = spanning
-    length min/median/max (+ ;heterogeneous), reads = n_span, type repeat_fill | repeat_unspanned."""
+    length min/median/max (+ ;heterogeneous), reads = n_span, type repeat_fill | repeat_unspanned | repeat_masked_broken."""
     alt = f"len={q.get('len_min')}/{q.get('len_median')}/{q.get('len_max')};one_sided={q.get('n_one_sided')}"
     if q.get("heterogeneous"):
         alt += ";heterogeneous"
     return {"pos": q.get("start", 0), "ref": f"{q.get('start', '')}-{q.get('end', '')}", "alt": alt, "freq": "",
-            "reads": q.get("n_span", 0), "type": "repeat_fill" if q.get("filled") else "repeat_unspanned"}
+            "reads": q.get("n_span", 0), "type": "repeat_fill" if q.get("filled") else q.get("kind", "repeat_unspanned")}
 
 
 def _core(run: Run, reads: str, assembler: str, comps_cache: dict, outjson: Path, terminal: str | None):

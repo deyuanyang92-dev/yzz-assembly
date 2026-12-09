@@ -10,13 +10,12 @@ from dataclasses import dataclass, field
 from mtasm.config import Params
 from mtasm.core import circ
 from mtasm.core.paths import RepliconSet
+from mtasm.model import BRIDGE_REASONS   # low-complexity repeat (desert) not closed: repeat_unspanned | repeat_masked_broken
 
 TERMINAL = ("foreign_only", "numt_only", "not_found", "resource_limit", "error")
 # partial3 A: thread failure reasons an unresolved_part may carry (walks.resolve_walks, sdbg/thread.thread_sdbg) when
 # Params.unres_reason_passthrough is on; kept as they are instead of being folded into linear_or_broken.
 THREAD_REASONS = ("no_unique_start", "dead_end", "no_pair", "walk_cap", "hairpin", "multi_cycle", "unspellable")
-# sdbg/bridge.py: a low-complexity repeat (desert) with too few spanning reads to close the ring (DESIGN_repeat_span_opus.md 3.5)
-BRIDGE_REASONS = ("repeat_unspanned",)
 KIND = {"complete": "circles", "complete_with_partial": "circles+genes", "partial": "genes"}
 
 

@@ -14,7 +14,7 @@ import numpy as np
 from mtasm.config import Params
 from mtasm.core import circ
 from mtasm.core.genes import locate_genes, summarize
-from mtasm.model import PathCand, Replicon
+from mtasm.model import BRIDGE_REASONS, PathCand, Replicon
 from mtasm.core.repcheck import repeat_check
 from mtasm.io.fastx import revcomp, write_fasta
 from mtasm.io.paf import parse_cs
@@ -76,10 +76,12 @@ def candidates_from_sdbg(results, p: Params, reads=None, workdir=None):
     the switch is off) (S9 B: never a silent not_found). With reads, linear
     fragments are joined by terminal overlap (join_linear, S9 E)."""
     from mtasm.sdbg.spell import spell_unitig
+    from mtasm.sdbg.bridge import bridge_reason
     cands, unres = [], []
     for r in results:
         c = r.comp
         rf = getattr(r, "repeat_fill", None) or getattr(r, "repeat_diag", None) or []   # sdbg/bridge.py records
+        rf_uids = getattr(r, "repeat_diag_uids", None)  # unitigs that carry the dead end (None: all)
         if r.status in ("ring", "resolved") and getattr(r, "repeat_unspanned", False):
             seq = r.fill_seq                          # repfill: the desert has < span_min_reads spanning reads -> cut out, partial
             unres.append({"ell": r.ell, "reason": "repeat_unspanned", "n_unresolved": 1, "length": len(seq)})
@@ -106,13 +108,13 @@ def candidates_from_sdbg(results, p: Params, reads=None, workdir=None):
                 x = _circ_or_linear(f"c{len(cands)}", seq, c.sdbg.uts[u].depth, p, "sdbg", [(u, 0)],
                                    segs=[(f"{c.sdbg.tag}.{u}", "+")]) if seq else None
                 if x is not None:
-                    if rf and x.kind in _LINEAR_KINDS:  # bridge: a dead end of this piece runs into an unspanned desert
-                        x.reason, x.repeat_fill = "repeat_unspanned", rf
+                    if rf and x.kind in _LINEAR_KINDS and (rf_uids is None or u in rf_uids):   # bridge: dead end into a desert
+                        x.reason, x.repeat_fill = bridge_reason(rf), rf
                     cands.append(x)
         elif r.status == "unresolved":
             why = (r.reason or "repeat_conflict") if p.unres_reason_passthrough else "repeat_conflict"
             if rf:
-                why = "repeat_unspanned"
+                why = bridge_reason(rf)
             unres.append({"ell": r.ell, "reason": why if rf else r.reason, "n_unresolved": len(r.unresolved), "length": c.total_len if c else 0})
             if c is not None:
                 for u in c.uids:
@@ -550,6 +552,20 @@ def _redundant_linear(lin: list, p: Params, workdir=None) -> dict:
     return out
 
 
+def itr_check_on(p: Params) -> bool:
+    """ITR span count (DESIGN_repeat_span 7); repeat_mask=off is the pre-repeat-span behaviour, so it is off there too."""
+    return bool(p.itr_span_check) and p.repeat_mask != "off"
+
+
+def linear_reason(lin: str, cand: str | None) -> str:
+    """Replicon reason of a linear mt candidate: the candidate's own reason (unresolved_part: repeat_conflict; unjoined
+    fragment: circ_unverified; bridge: repeat_unspanned | repeat_masked_broken) over linear_class, except that a bridge
+    diagnosis never replaces linear_molecule (repeat-span review MED-3)."""
+    if not cand or (lin == "linear_molecule" and cand in BRIDGE_REASONS):
+        return lin
+    return cand
+
+
 def replicons(cands: list, reads, p: Params | None = None, genes=None, workdir=None, unresolved=None) -> RepliconSet:
     """cands -> RepliconSet. reads: path | list[str] | None (function B without --reads: depth from cand.depth, E2 / repcheck
     unchecked, linear classes become linear_or_broken)."""
@@ -592,11 +608,10 @@ def replicons(cands: list, reads, p: Params | None = None, genes=None, workdir=N
         else:
             r.circ = circ.circ_evidence(c.seq, None, p)
             r.reason, r.end_pileup = circ.linear_class(c.length, pf, r.circ, p, seq=c.seq)
-            if p.itr_span_check and r.circ.inverted_terminal and rl:   # DESIGN_repeat_span 7: diagnosis only
+            if itr_check_on(p) and r.circ.inverted_terminal and rl:   # DESIGN_repeat_span 7: diagnosis only
                 from mtasm.sdbg.bridge import itr_end_span
                 r.circ.itr_span = itr_end_span(c.seq, r.circ.inverted_terminal, rl, p)
-            if c.reason:
-                r.reason = c.reason              # unresolved_part: repeat_conflict; unjoined fragment: circ_unverified
+            r.reason = linear_reason(r.reason, c.reason)
             r.verdict = "partial"
         return r
 

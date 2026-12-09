@@ -8,11 +8,14 @@ ring; adopt the masked result only when it has strictly more ring bases and keep
 objects themselves are kept, so their sequences do not change).
 repfill (3.4): the repeat of a ring built on masked sketches is replaced by the anchor-to-anchor sequence of the spanning
 read with the median length (ties: smallest read id); n_span < span_min_reads -> the ring becomes a repeat_unspanned part.
-A dead end of the masked graph that runs into a desert is reported as repeat_unspanned too (3.5).
+A dead end of the masked graph that runs into a desert (3.5) is reported as repeat_unspanned when fewer than span_min_reads reads
+cross the desert from it, else as repeat_masked_broken (reads span the repeat; the masked graph lost it, more reads will not help).
+A baseline (not adopted) non-ring result takes such a record only when it contains the dead end's terminal repfill_flank bp.
 """
 from __future__ import annotations
 import numpy as np
 from mtasm.config import Params
+from mtasm.model import BRIDGE_REASONS  # noqa: F401  (re-exported)
 from mtasm.sdbg.syncmer import sketch_many
 
 RING = ("ring", "resolved")
@@ -342,8 +345,20 @@ def end_probe(useq: str, reads, p: Params, ids=None, sk=None) -> list:
     return out
 
 
+def end_kind(e: dict, p: Params) -> str:
+    """Reason of a dead end entering a desert: repeat_unspanned (< span_min_reads reads cross it) | repeat_masked_broken."""
+    return "repeat_unspanned" if e.get("n_span", 0) < p.span_min_reads else "repeat_masked_broken"
+
+
+def bridge_reason(recs: list) -> str:
+    """Reason of a result carrying dead-end records: repeat_unspanned when any end lacks spanning reads."""
+    return "repeat_unspanned" if any(q.get("kind", "repeat_unspanned") == "repeat_unspanned" for q in recs) \
+        else "repeat_masked_broken"
+
+
 def _unspanned_ends(r, reads, p: Params, sk) -> list:
-    """Dead ends of a masked non-ring result that run into a desert (the masked graph has no edge across it)."""
+    """Dead ends of a masked non-ring result that run into a desert (the masked graph has no edge across it).
+    [(uid, record, flank)]: flank = the unitig's terminal repfill_flank bp at that end."""
     from mtasm.sdbg.spell import spell_unitig
     c = r.comp
     recs = []
@@ -355,8 +370,44 @@ def _unspanned_ends(r, reads, p: Params, sk) -> list:
             continue
         for e in end_probe(s, reads, p, sorted(c.reads), sk):
             if e["n_enter"] and e["run_max"] >= p.repfill_min_len:
-                recs.append({"unitig": f"{c.sdbg.tag}.{u}", **e, "filled": False})
+                fl = s[-p.repfill_flank:] if e["end"] == "right" else s[:p.repfill_flank]
+                recs.append((u, {"unitig": f"{c.sdbg.tag}.{u}", **e, "kind": end_kind(e, p), "filled": False}, fl))
     return recs
+
+
+def _kset(s: str, k: int) -> set:
+    return {s[i:i + k] for i in range(len(s) - k + 1)}
+
+
+def flank_hit(flank: str, seq: str, p: Params, frac: float = 0.9) -> bool:
+    """seq contains the dead-end flank (either strand): >= frac of the flank's k-mers occur in seq."""
+    k = p.sync_k
+    f = _kset(flank.upper(), k)
+    if not f or len(seq) < len(flank):
+        return False
+    s = seq.upper()
+    ks = _kset(s, k) | _kset(_rc(s), k)
+    return len(f & ks) >= frac * len(f)
+
+
+def relabel_baseline(results, diag: list, p: Params, spell) -> int:
+    """MED-3: a baseline non-ring result takes a masked dead-end record only when one of its unitigs contains the dead end's
+    terminal repfill_flank bp (spell(r) -> {uid: seq}). Sets r.repeat_diag and r.repeat_diag_uids; returns #results relabelled."""
+    n = 0
+    for r in results:
+        if r.status in RING + ("covered",) or r.comp is None:
+            continue
+        useqs = spell(r)
+        recs, uids = [], set()
+        for rec, fl in diag:
+            hit = [u for u, s in useqs.items() if s and flank_hit(fl, s, p)]
+            if hit:
+                recs.append(rec)
+                uids.update(hit)
+        if recs:
+            r.repeat_diag, r.repeat_diag_uids = recs, uids
+            n += 1
+    return n
 
 
 def itr_end_span(seq: str, ov: int, reads, p: Params) -> dict:
@@ -407,6 +458,20 @@ def _match(a, b, p: Params) -> bool:
     return abs(la - lb) <= p.sdbg_dup_len_tol * max(la, lb, 1) and len(sa & sb) / max(1, len(sa | sb)) >= p.sdbg_dup_jaccard
 
 
+def accept_match(rb: list, rm: list, p: Params):
+    """auto acceptance: every baseline ring >= cand_min_len (MED-1: a few-bp self-loop 'ring' cannot block adoption) needs its
+    own masked match. rb / rm: [(len, synset)]. Returns the matched rm indices, or None."""
+    matched = set()
+    for ib in rb:
+        if ib[0] < p.cand_min_len:
+            continue
+        hit = [j for j, im in enumerate(rm) if j not in matched and _match(ib, im, p)]
+        if not hit:
+            return None
+        matched.add(hit[0])
+    return matched
+
+
 def needs_rerun(results, p: Params) -> bool:
     """auto trigger (3.2): a component >= cand_min_len that did not close a ring."""
     return any(r.status not in RING + ("covered",) and r.comp is not None and r.comp.total_len >= p.cand_min_len
@@ -438,14 +503,8 @@ def rescue(results, reads, p: Params, depth=None):
     if p.repeat_mask == "always":
         out, new_rings, used = res_m, [r for r, _ in rm], "masked"
     else:
-        matched, ok = set(), True
-        for _, ib in rb:
-            hit = [j for j, (_, im) in enumerate(rm) if j not in matched and _match(ib, im, p)]
-            if not hit:
-                ok = False
-                break
-            matched.add(hit[0])
-        if ok and nm > nb:
+        matched = accept_match([x[1] for x in rb], [x[1] for x in rm], p)
+        if matched is not None and nm > nb:
             mids = {id(rm[j][0]) for j in matched}
             new_rings = [r for j, (r, _) in enumerate(rm) if j not in matched]
             out = [r for r, _ in rb] + [r for r in res_m if id(r) not in mids]
@@ -473,24 +532,19 @@ def rescue(results, reads, p: Params, depth=None):
             r.fill_seq = s2[hi:] + s2[:lo]                 # linear part with the unspanned repeat cut out
             r.repeat_unspanned = True
     info["filled"] = nfill
-    # dead ends of the masked graph that run into a desert: repeat_unspanned on the masked parts / on the baseline
-    # results that share their reads (3.5)
+    # dead ends of the masked graph that run into a desert (3.5): on the adopted masked parts directly; on baseline results
+    # only when they contain the dead end's terminal flank (MED-3)
     diag = []
     for r in res_m:
         if r.status in RING + ("covered",) or r.comp is None:
             continue
-        recs = _unspanned_ends(r, seqs, p, sk)
-        if recs:
-            diag.append((set(r.comp.reads), recs))
+        ends = _unspanned_ends(r, seqs, p, sk)
+        if ends:
+            diag.extend((rec, fl) for _, rec, fl in ends)
             if used == "masked" and any(x is r for x in out):
-                r.repeat_diag = recs
+                r.repeat_diag, r.repeat_diag_uids = [rec for _, rec, _ in ends], {u for u, _, _ in ends}
     if diag and used == "baseline":
-        for r in out:
-            if r.status in RING + ("covered",) or r.comp is None or not r.comp.reads:
-                continue
-            rs = set(r.comp.reads)
-            recs = [q for dr, rr in diag if len(rs & dr) * 2 >= min(len(rs), len(dr)) for q in rr]
-            if recs:
-                r.repeat_diag = recs
-    info["unspanned_ends"] = sum(len(x[1]) for x in diag)
+        from mtasm.sdbg.spell import spell_unitig
+        info["relabelled"] = relabel_baseline(out, diag, p, lambda r: {u: spell_unitig(r.comp.sdbg, u) for u in r.comp.uids})
+    info["unspanned_ends"] = len(diag)
     return out, info

@@ -281,3 +281,114 @@ def test_sim_mini_never_worse(rlen, jit):
     assert len(la) >= len(lo)
     if lo:
         assert la[:len(lo)] == lo or len(la) > len(lo)
+
+
+# ------------------------------------------------------------------------------------------------ review fixes (REVIEW_repeatspan_impl_opus.md)
+def test_accept_match_ignores_micro_baseline_ring():
+    """MED-1: a few-bp baseline self-loop 'ring' needs no masked match; a real baseline ring still does."""
+    p = Params()
+    big = set(range(1000))
+    rb = [(4, {7}), (16500, big)]
+    rm = [(16520, big | {5000}), (17000, set(range(2000, 3000)))]
+    assert bridge.accept_match(rb, rm, p) == {0}
+    assert bridge.accept_match([(4, {7})], rm, p) == set()
+    assert bridge.accept_match([(p.cand_min_len, {7})], rm, p) is None      # >= cand_min_len: must match
+    assert bridge.accept_match([(16500, set(range(5000, 6000)))], rm, p) is None
+
+
+def _end_case(n_span, seed=41):
+    rnd = random.Random(seed)
+    a, b = rnd_seq(5000, seed + 1), rnd_seq(5000, seed + 2)
+    rep = "".join(at_repeat(800, rnd))
+    reads = [a[-2500:] + rep + b[:2500] for _ in range(n_span)]
+    reads += [a[-3000:] + rep[:300], a[-2000:] + rep[:500]]             # enter, end inside
+    return a, reads
+
+
+@pytest.mark.parametrize("n_span,kind", [(1, "repeat_unspanned"), (3, "repeat_masked_broken")])
+def test_dead_end_kind_by_span_count(n_span, kind):
+    """MED-2: a dead end into a desert is repeat_unspanned only when < span_min_reads reads cross it."""
+    p = Params()
+    a, reads = _end_case(n_span)
+    sk = sketch_many(reads, p.sync_k, p.sync_s, p.sync_delta)
+    e = next(x for x in bridge.end_probe(a, reads, p, None, sk) if x["end"] == "right")
+    assert e["n_enter"] == n_span + 2 and e["n_span"] == n_span and e["run_max"] >= p.repfill_min_len
+    assert bridge.end_kind(e, p) == kind
+    assert bridge.bridge_reason([{"kind": kind}]) == kind
+    assert bridge.bridge_reason([{"kind": "repeat_masked_broken"}, {"kind": "repeat_unspanned"}]) == "repeat_unspanned"
+
+
+def test_relabel_baseline_needs_flank_overlap():
+    """MED-3 (used=baseline): only a baseline result containing the dead end's terminal flank takes the record."""
+    p = Params()
+
+    class R:
+        def __init__(self, status, useqs):
+            self.status, self.comp, self.useqs = status, object(), useqs
+    dead = rnd_seq(3000, 51)
+    flank = dead[-p.repfill_flank:]
+    rec = {"unitig": "m.0", "kind": "repeat_unspanned"}
+    hit = R("unresolved", {0: rnd_seq(2000, 52), 3: rc(rnd_seq(500, 53) + dead[-1500:])})   # other strand
+    part = R("simple", {0: dead[-2000:-p.repfill_flank // 2] + rnd_seq(1000, 55)})          # half the flank only
+    miss = R("simple", {0: rnd_seq(4000, 54)})
+    ring = R("ring", {0: dead})
+    n = bridge.relabel_baseline([hit, part, miss, ring], [(rec, flank)], p, lambda r: r.useqs)
+    assert n == 1 and hit.repeat_diag == [rec] and hit.repeat_diag_uids == {3}
+    assert not any(hasattr(x, "repeat_diag") for x in (part, miss, ring))
+
+
+def test_linear_reason_never_replaces_linear_molecule():
+    """MED-3: a bridge diagnosis never overrides linear_molecule; other preset reasons keep the old precedence."""
+    from mtasm.core.paths import linear_reason
+    assert linear_reason("linear_molecule", "repeat_unspanned") == "linear_molecule"
+    assert linear_reason("linear_molecule", "repeat_masked_broken") == "linear_molecule"
+    assert linear_reason("broken", "repeat_unspanned") == "repeat_unspanned"
+    assert linear_reason("linear_molecule", "repeat_conflict") == "repeat_conflict"         # pre-repeat-span behaviour
+    assert linear_reason("broken", "") == "broken"
+
+
+def test_repeat_mask_off_disables_itr_span(monkeypatch):
+    """LOW-MED-4: a linear replicon with an ITR gets itr_span with auto, none with repeat_mask=off (old result)."""
+    from dataclasses import replace
+    from mtasm.core import paths
+    from mtasm.model import PathCand
+    itr = rnd_seq(300, 61)                              # within overlap_min..overlap_max (H4)
+    seq = itr + rnd_seq(9000, 62) + rc(itr)
+    reads = [seq[i:i + 6000] for i in range(0, len(seq) - 6000, 300)] + [seq[-5000:]] * 4 + [rc(seq[:5000])] * 4
+
+    def ann(cands, p, genes=None, workdir=None):
+        for c in cands:
+            c.genes = ["cox1"]
+    monkeypatch.setattr(paths, "annotate_cands", ann)
+    monkeypatch.setattr(paths, "summarize", lambda g, p: {})
+    calls = []
+    orig = bridge.itr_end_span
+    monkeypatch.setattr(bridge, "itr_end_span", lambda *a, **k: calls.append(1) or orig(*a, **k))
+    out = {}
+    for mode in ("auto", "off"):
+        p = replace(Params(), repeat_mask=mode)
+        c = PathCand(id="c0", seq=seq, length=len(seq), steps=[(0, 0)], kind="linear", depth=30.0, source="sdbg")
+        r = paths.replicons([c], reads, p).linears[0]
+        out[mode] = (r.circ.inverted_terminal, r.circ.itr_span, len(calls))
+    assert out["auto"][0] > 0 and out["auto"][1] and out["auto"][2] == 1
+    assert out["off"][0] == out["auto"][0] and out["off"][1] == {} and out["off"][2] == 1    # not called again
+    assert paths.itr_check_on(replace(Params(), repeat_mask="always"))
+    assert not paths.itr_check_on(replace(Params(), itr_span_check=False))
+
+
+@pytest.mark.slow
+def test_micro_baseline_ring_does_not_block_adoption(monkeypatch):
+    """MED-1 end to end (review micro.py): a 4 bp ring injected into the baseline; the masked mt ring is still adopted."""
+    _, reads = simulate("at", 1300, 80, 10000, 0.0, seed=7)
+    from mtasm.sdbg import graph as sg, thread as th
+    p = Params()
+    base = th.thread_assembly(sg.assemble(reads, p), p)
+
+    class Micro:
+        status, comp, ell = "ring", object(), 0
+    m = Micro()
+    orig = bridge._ring_info
+    monkeypatch.setattr(bridge, "_ring_info", lambda r, low: (4, {1}) if r is m else orig(r, low))
+    out, info = bridge.rescue(base + [m], reads, p)
+    assert info["used"] == "masked" and any(x is m for x in out), info
+    assert len(ring_lengths([x for x in out if x is not m])) == 1
