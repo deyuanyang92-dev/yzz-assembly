@@ -31,9 +31,10 @@ if 'MINIMAP2' not in os.environ and not shutil.which('minimap2') and os.path.exi
     os.environ['MINIMAP2'] = _MITGARD + '/minimap2'
 
 from mtasm.qc import refcmp   # noqa: E402
+from mtasm.core.itr import itr_extent   # noqa: E402
 
 COLS = ('run tool truth_tier status_self circular_self S-id S-cov S-len S-gap S-topo S-order S-genes S-taxon S-clean strict_pass '
-        'nt_identity len_delta cpu_s masked_identity ref_cov cand_cov max_unaligned main_seq n_records note').split()
+        'nt_identity len_delta cpu_s masked_identity ref_cov cand_cov max_unaligned main_seq n_records itr5 itr3 itr_id note').split()
 CRIT = ['S-id', 'S-cov', 'S-len', 'S-gap', 'S-topo', 'S-order', 'S-genes', 'S-taxon', 'S-clean']
 TIER = {'same_species': 1, 'read_adjudicated': 2, 'consensus': 3, 'himt': 4, 'none': 0, 'absent_in_run': 0}
 NO_TARGET = ('none', 'absent_in_run')
@@ -126,15 +127,15 @@ def masked_identity(cand, ref, mask, tmp, min_block=200):
                 r += len(m.group(5))
     return match / cols if cols else None
 
-def itr_len(seq, max_len=3000, min_len=50, max_div=0.05):
-    """length of a terminal inverted repeat: longest L (>=min_len) with seq[:L] ~ rc(seq[-L:]) (ungapped, <=max_div mismatches); 0 if none."""
-    n = min(max_len, len(seq) // 2)
-    a = seq[:n]; b = rc(seq)[:n]   # rc(seq)[i] pairs with seq[-1-i]: an ITR makes the two prefixes equal
-    mm = 0; best = 0
-    for i in range(n):
-        if a[i] != b[i]: mm += 1
-        if i + 1 >= min_len and mm <= max_div * (i + 1): best = i + 1
-    return best
+def itr_info(seq):
+    """(len5, len3, identity) of the terminal inverted repeat: mtasm.core.itr.itr_extent, the one definition shared with the P2 linear
+    solver and circ.linear_class (PLAN_beat_himt 8.3: end-anchored banded gapped alignment; the old ungapped 5 % scan stopped at a
+    1 bp G-homopolymer indel and reported 257 bp for an 891 bp ITR)."""
+    return itr_extent(seq)
+
+def itr_len(seq):
+    """5' ITR length (len5 of itr_extent); 0 if none."""
+    return itr_info(seq)[0]
 
 def order_equal(a, b, linear):
     """gene order comparison: cyclic and strand-insensitive for circles (refcmp.same_order); exact or reversed for linear molecules."""
@@ -288,8 +289,9 @@ def score(run, tool, tooldir, trow, runs_dir, workdir, annotate=False, annot_fn=
         # S-topo
         cand_circ = row['circular_self']
         if topo == 'linear':
-            ti, ci = itr_len(truth), itr_len(seq)
-            row['S-topo'] = (cand_circ == 'no' and ti > 0 and ci > 0 and abs(ci - ti) <= 0.2 * ti)
+            (ti, _, _), (ci, c3, cid) = itr_info(truth), itr_info(seq)
+            row['itr5'], row['itr3'], row['itr_id'] = ci, c3, cid
+            row['S-topo'] = (cand_circ == 'no' and ti > 0 and ci > 0 and abs(ci - ti) <= max(25, 0.03 * ti) and cid >= 0.98)
         else:
             row['S-topo'] = NA if cand_circ == NA else (cand_circ == 'yes')
         # S-taxon: the main molecule must be the same thing as the truth

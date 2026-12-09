@@ -131,3 +131,16 @@ def test_littorina_g4_vs_himt(tmp_path):
     cand = acc.read_records(g4)[0][2]
     st, _ = acc.compare_both(cand, himt, str(tmp_path))
     assert abs(st['nt_identity'] - 0.9986) < 0.0005, st
+
+
+@pytest.mark.skipif(not os.path.exists(BENCH + '/runs/himt/ERR6897438/final_mt.fa'), reason='bench data not present')
+def test_haliclystus_himt_topo(tmp_path):
+    """T16 acceptance (PLAN_beat_himt 8.3): HiMT ERR6897437 (exact truth) S-topo True; HiMT ERR6897438 (18,568 bp, 123 bp extra on the
+    left, no ITR left) S-topo False and S-len False."""
+    tt = acc.read_truth(BENCH + '/truth/truth_table.tsv')
+    rd = BENCH + '/runs'
+    res = {}
+    for run in ('ERR6897437', 'ERR6897438'):
+        res[run] = acc.score(run, 'himt', rd + '/himt', tt[run], rd, str(tmp_path / run), annot_fn=fake_annot)
+    assert res['ERR6897437']['S-topo'] is True and res['ERR6897437']['itr5'] == 891 and res['ERR6897437']['itr3'] == 892
+    assert res['ERR6897438']['S-topo'] is False and res['ERR6897438']['S-len'] is False
