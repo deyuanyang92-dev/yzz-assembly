@@ -229,7 +229,7 @@ def _genes(metrics: list[Metric], p: Params, wd: Path) -> None:
 
 
 def _write_table(table: list[dict], path: Path) -> None:
-    cols = ("rank", "source", "id", "kind", "length", "span", "clipped", "zero_win",
+    cols = ("rank", "source", "id", "kind", "length", "span", "span_ratio", "clipped", "zero_win",
             "consist", "edits_kb", "pcg", "frame_warn", "foreign", "veto")
     with open(path, "w") as fh:
         fh.write("\t".join(cols) + "\n")
@@ -257,7 +257,17 @@ def arbitrate(cands: list, rec_fq, seed_info, p: Params, wd) -> tuple[list, list
     _genes(metrics, p, wd)
     for m in metrics:
         m.veto = veto(m, p)
-    order = sorted(range(len(metrics)), key=lambda i: rank_key(metrics[i], p), reverse=True)
+    # Uncapped span support is a coarse confidence tier before the existing
+    # rank.  Within the >=50% tier all historical ordering remains unchanged.
+    non_vetoed = [m for m in metrics if not m.veto]
+    smax = max((_get(m, "span", 0) for m in non_vetoed), default=0)
+
+    def order_key(m):
+        key = rank_key(m, p)
+        span_ok = True if m.veto or not smax else _get(m, "span", 0) >= 0.5 * smax
+        return (key[0], span_ok, *key[1:])
+
+    order = sorted(range(len(metrics)), key=lambda i: order_key(metrics[i]), reverse=True)
     ordered = []
     table = []
     for rank, i in enumerate(order, 1):
@@ -266,6 +276,7 @@ def arbitrate(cands: list, rec_fq, seed_info, p: Params, wd) -> tuple[list, list
         ordered.append(c)
         row = dataclasses.asdict(m)
         row.pop("seq", None)
+        row["span_ratio"] = round(m.span / smax, 3) if smax else 0.0
         row["rank"] = rank
         if rank == 1:
             row["winner"] = True

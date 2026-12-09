@@ -270,6 +270,7 @@ def _rep_dict(r, names=None, ing=None) -> dict:
             "span_reads": c.span_reads, "inverted_terminal": getattr(c, "inverted_terminal", 0), "repcheck": r.repcheck, "gene_completeness": r.gene_completeness,
             "n_genes": len(r.best.genes), "canon": getattr(r, "canon", ""),
             "variants": [{k: v for k, v in x.items()} for x in r.variants if isinstance(x, dict)],
+            **({"end_pileup": list(r.end_pileup)} if r.end_pileup is not None else {}),
             **({"repeat_fill": r.best.repeat_fill} if getattr(r.best, "repeat_fill", None) else {}),
             **({"itr_span": c.itr_span} if getattr(c, "itr_span", None) else {})}
 
@@ -327,6 +328,14 @@ def _core(run: Run, reads: str, assembler: str, comps_cache: dict, outjson: Path
         with prof.seg("core.arbitrate"):
             ordered, table = arb.arbitrate(cands, reads, seed_info, p, wd)
         legacy = bool(table and table[0].get("legacy_sdbg_only"))
+        arb_fallback = None
+        # A vetoed best row means every row was vetoed (non-vetoed rows sort
+        # first).  In that case arbitration has no admissible answer, so keep
+        # the historical sDBG candidate ordering and decision path.
+        if not legacy and cands and table and table[0].get("veto"):
+            ordered = cands
+            legacy = True
+            arb_fallback = "all_vetoed"
         if legacy:
             with prof.seg("core.replicons_circ"):
                 rs = paths.replicons(ordered, reads, p, workdir=wd, unresolved=unres)
@@ -345,6 +354,8 @@ def _core(run: Run, reads: str, assembler: str, comps_cache: dict, outjson: Path
         missing = sorted({x for row in table for x in row.get("arb_source_missing", [])})
         arb_info = {"winner": ordered[chosen].id if ordered and chosen >= 0 else None,
                     "winner_rank": chosen + 1 if chosen >= 0 else None, "candidates": table}
+        if arb_fallback:
+            arb_info["arb_fallback"] = arb_fallback
         if missing:
             arb_info["arb_source_missing"] = missing
         reps = dec.mt_circles + dec.mt_partial
@@ -526,13 +537,37 @@ def clean_complete(res: dict, p: Params) -> bool:
     return True
 
 
-def _post_core_decision(res: dict, p: Params) -> tuple:
+def _terminal_lowcx_needs_escalation(rep: dict, p: Params) -> bool:
+    """F4: a terminal repeat is actionable only when genes are incomplete or
+    the assembled end remains more than 200 bp from the repeat."""
+    ev = [x for x in rep.get("repeat_fill", []) if x.get("kind") == "terminal_lowcx"]
+    if not ev:
+        return True
+    gc = rep.get("gene_completeness") or {}
+    complete = not gc.get("missing") and gc.get("pcg") == f"{p.n_pcg}/{p.n_pcg}"
+    return not complete or any(float(x.get("distance", 10 ** 9)) > 200 for x in ev)
+
+
+def _post_core_decision(res: dict, p: Params, end_depth_raw: dict | None = None) -> tuple:
     """E2 / E4: (trigger, skipped). clean_complete -> (None, "clean_complete depth=<min main depth>"). Otherwise escalate only for a depth /
     repeat-span reason (ESC_REASONS in the result or any replicon) or a main molecule below min_depth; structural reasons (no_unique_start,
     unresolved, ...) do not escalate -> (None, "no_depth_reason:<reasons>")."""
+    mt = [r for r in res.get("replicons", []) if r.get("role") == "mt" and r.get("verdict") != "excluded"]
+    main = max(mt, key=lambda r: (r.get("depth") or 0, r.get("length") or 0), default=None)
+    noncirc = main is not None and main.get("verdict") not in ("circle", "linear_molecule")
+    reasons = ({r.get("reason") for r in res.get("replicons", [])} | set(res.get("reasons", []))) - {None, ""}
+    actionable = set(reasons) & (ESC_REASONS | {"broken"})
+    if "repeat_unspanned" in actionable and main is not None and not _terminal_lowcx_needs_escalation(main, p):
+        actionable.remove("repeat_unspanned")
+    if noncirc and actionable:
+        return "core:" + "+".join(sorted(actionable)), None
+    if noncirc and end_depth_raw is not None:
+        vals = [float(end_depth_raw.get(x, 0.0)) for x in ("left", "right")]
+        if min(vals) < p.escalate_depth:
+            return f"core:end_depth<{p.escalate_depth:g}", None
     if clean_complete(res, p):
         return None, "clean_complete depth=" + format(min(r["depth"] for r in _mains(res)), "g")
-    hit = ({r.get("reason") for r in res.get("replicons", [])} | set(res.get("reasons", []))) & ESC_REASONS
+    hit = actionable & ESC_REASONS
     if hit:
         return "core:" + "+".join(sorted(hit)), None
     if any((r.get("depth") or 0) < p.min_depth for r in _mains(res)):
@@ -552,8 +587,6 @@ def _skip_reason(p: Params, info: dict, rec: dict | None, terminal, assembler: s
         return "no_recruit"
     if lvl >= p.escalate_steps:
         return f"max_steps:{lvl}"
-    if rec.get("subsampled"):
-        return "subsampled"
     if run.over_budget():
         return "over_budget"
     if info.get("frac", 1.0) >= 1.0:
@@ -561,8 +594,8 @@ def _skip_reason(p: Params, info: dict, rec: dict | None, terminal, assembler: s
     return "no_next_limit"
 
 
-def _post_core_trigger(res: dict, p: Params) -> str | None:
-    return _post_core_decision(res, p)[0]
+def _post_core_trigger(res: dict, p: Params, end_depth_raw: dict | None = None) -> str | None:
+    return _post_core_decision(res, p, end_depth_raw)[0]
 
 
 def _escalate_seed(run: Run, n: int, nlim: int, trig: str, inputs: list, info: dict, seed_mode: str) -> dict:
@@ -615,7 +648,7 @@ def _escalate(run: Run, n: int, nlim: int, trig: str, inputs: list, info: dict, 
     new_fq.unlink()
     rec = dict(prev)
     rec.update(rec_fq=r.rec_fq, n_reads=r.n_reads, bases=r.bases, depth=r.depth, low_depth=r.low_depth, subsampled=r.subsampled,
-               round_log=list(prev["round_log"]) + r.round_log)
+               round_log=list(prev["round_log"]) + r.round_log, end_depth_raw=r.end_depth_raw)
     e = {"level": n, "trigger": trig, "limit_from": int(info["limit"]), "limit_to": nlim, "frac_from": info["frac"], "frac_to": i2["frac"],
          "new_reads": n_new, "new_bases": b_new, "recruited_new": r.round_log[-1]["new"], "baits": len(baits),
          "rec_reads_before": prev["n_reads"], "rec_reads_after": r.n_reads, "depth_before": round(prev["depth"], 2),
@@ -782,7 +815,7 @@ def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=F
             while True:
                 trig = None
                 nlim = _next_limit(p, info) if (rec is not None and not terminal and assembler == "sdbg" and lvl < p.escalate_steps
-                                                and not rec.get("subsampled") and not run.over_budget()) else 0
+                                                and not run.over_budget()) else 0
                 ej = run.work / f"escalate{lvl + 1}" / "esc.json"
                 if nlim:                                 # P1: a larger superset sample is available
                     est = run.stage(f"escalate{lvl + 1}", [rec_fq, seed["bait_fa"]], [ej, run.work / f"escalate{lvl + 1}" / "recruit" / "rec.fq"],
@@ -799,7 +832,7 @@ def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=F
                         st.params_hash += "|" + terminal
                     run.timed("core", lambda: _core(run, rec_fq, assembler, cache, cj, terminal, seed), st)
                     if nlim:
-                        trig, skipped = _post_core_decision(json.loads(cj.read_text()), p)       # E2 / E4
+                        trig, skipped = _post_core_decision(json.loads(cj.read_text()), p, rec.get("end_depth_raw"))       # E2 / E4
                         if trig is None:
                             run.status["escalation_skipped"] = skipped
                 if trig is None:

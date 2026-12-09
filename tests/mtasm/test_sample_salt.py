@@ -108,7 +108,7 @@ def test_recruit_normalise_uses_own_salt():
     from mtasm.reads.recruit import normalise
     ids = {n: 10_000 for n in NAMES[:20_000] if smp.keep(n, 1, 0.5)}  # already a level-1 sample at 0.5
     p = Params()
-    kept, depth, sub = normalise(ids, 1000, p)
+    kept, depth, sub, _ = normalise(ids, 1000, p)
     assert sub
     frac = p.target_depth / depth
     assert set(kept) == {k for k in ids if smp.keep(k, p.seed, frac, salt="norm")}

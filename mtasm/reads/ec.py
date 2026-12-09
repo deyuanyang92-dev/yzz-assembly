@@ -8,8 +8,13 @@ from mtasm.config import Params
 from mtasm.io.fastx import read_fastx
 
 
-def _count(path) -> int:
-    return sum(1 for _ in read_fastx(path))
+def _stats(path) -> tuple[int, int]:
+    """Return record and base counts in one streaming pass."""
+    n = bases = 0
+    for rec in read_fastx(path):
+        n += 1
+        bases += len(rec.seq)
+    return n, bases
 
 
 def correct(rec_fq, p: Params, wd) -> tuple[Path | None, dict]:
@@ -31,9 +36,12 @@ def correct(rec_fq, p: Params, wd) -> tuple[Path | None, dict]:
         fa = wd / "ec.ec.fa"
         if not fa.is_file():
             return None, {"ec_skipped": "ec_output_missing"}
-        n_out = _count(fa)
+        n_out, out_bases = _stats(fa)
         if n_out < p.ec_min_reads:
             return None, {"ec_skipped": f"few_ec_reads:{n_out}"}
-        return fa, {"ec": "hifiasm", "n_in": _count(rec_fq), "n_out": n_out}
+        n_in, in_bases = _stats(rec_fq)
+        if n_out < p.ec_min_keep_frac * n_in or out_bases < p.ec_min_keep_frac * in_bases:
+            return None, {"ec_skipped": f"dropped_reads:{n_out}/{n_in}"}
+        return fa, {"ec": "hifiasm", "n_in": n_in, "n_out": n_out}
     except Exception as exc:  # ToolError plus malformed/missing output: all are soft
         return None, {"ec_skipped": f"error:{exc}"}

@@ -21,6 +21,10 @@ class Params:
     max_depth: float = 50.0
     target_depth: float = 30.0
     min_depth: float = 5.0
+    norm_mode: str = "local"              # local = bait-window depth; global = legacy whole-bait fraction
+    norm_end_keep: int = 2000              # local mode: preserve reads touching this much of a linear bait end
+    norm_window: int = 100
+    norm_end_depth_window: int = 500
     # P1 auto escalation (PLAN_beat_himt 8.2, R2): a sampled run (frac < 1) resamples the SAME fixed-seed hash sample at escalate_mult x the size
     # (superset of the previous sample) when (E1) the recruited mt depth is < escalate_pre_depth (0 = min_depth) before the core, (E2) the core result
     # is not clean_complete and has repeat_unspanned / repeat_masked_broken / low_depth or a main molecule below min_depth, or (E3) the seed is
@@ -94,6 +98,7 @@ class Params:
                                         # its parent's (D drops with ell; Echinopora: 4 -> 2 re-admitted error arms). False = old
     sdbg_ec: str = "hifiasm"            # hifiasm --write-ec before sDBG only; "off" is the byte-for-byte legacy path
     ec_min_reads: int = 3               # minimum corrected reads worth assembling
+    ec_min_keep_frac: float = 0.9       # fall back to raw reads if EC drops too many records or bases
 
     # --- candidate arbitration (D-arb) ---
     arb_sources: str = "sdbg,seed,flye"
@@ -175,6 +180,8 @@ class Params:
     clip_window: int = 50               # a clipped alignment end this close to the junction is a junction clip
     end_zone: int = 200                 # linear ends: reads whose alignment starts within this of the end are considered
     end_cross_frac: float = 0.1         # linear_molecule: reads running past an end (outside the pile-up) must be <= this * pile-up
+    terminal_align_window: int = 1000   # linear dead-end extension: alignment must touch this terminal interval
+    terminal_lowcx_run: int = 200       # stop after this many continuously low-complexity extension bases
 
     # --- S9 linear joining (review E) ---
     join_min_len: int = 1000            # fragments shorter than this are not joined
@@ -327,6 +334,7 @@ STAGE_OWN_FIELDS: dict = {
         # reads/recruit.py
         "map_preset", "recruit_w", "recruit_rounds", "recruit_min_block", "recruit_min_identity", "recruit_cover_frac",
         "recruit_end_slack", "recruit_short_frac", "max_depth", "target_depth", "min_depth",
+        "norm_mode", "norm_end_keep", "norm_window", "norm_end_depth_window",
         # P1 escalation (pipeline.run_reads, reads/recruit.py recruit_more)
         "escalate_depth", "escalate_pre_depth", "escalate_mult", "escalate_steps", "max_input_bases_cap", "syncasm_escalate_max_bases",
         # early-stop check: a closed ring >= screen_min in the sDBG of the recruited reads; else next bait from candidates
@@ -352,6 +360,7 @@ STAGE_OWN_FIELDS: dict = {
         "span_min_reads", "clip_conflict_frac", "rotate_pad", "end_pileup_min", "end_pileup_frac", "end_pileup_window",
         "anchor_k", "anchor_step", "anchor_span", "anchor_min_votes", "self_shift_merge", "ident_window", "ident_slack",
         "ident_indel_penalty", "lowc_min_distinct4", "hint_min_overlap", "hint_min_identity", "clip_min", "clip_window",
+        "terminal_align_window", "terminal_lowcx_run",
         "end_zone", "end_cross_frac",
         # core/repcheck.py
         "repcheck_flank", "repcheck_abs", "repcheck_rel", "repcheck_min_reads"}),
@@ -377,7 +386,7 @@ STAGE_OWN_FIELDS: dict = {
 # core; listing the fields explicitly also keeps the AST stage-hash audit
 # honest when new callers are added.
 STAGE_OWN_FIELDS["core"] = STAGE_OWN_FIELDS["core"] | frozenset({
-    "sdbg_ec", "ec_min_reads", "arb_sources", "arb_span_min",
+    "sdbg_ec", "ec_min_reads", "ec_min_keep_frac", "arb_sources", "arb_span_min",
     "arb_consist_min", "arb_span_cap", "arb_max_tries"})
 
 # Fields in no stage hash, with the reason they cannot change a cached stage's result.
