@@ -225,3 +225,45 @@ def test_lc3b_end_overhang_reads_consistent_only_in_low_depth_mode(tmp_path, mon
     m1 = arb.evaluate(c, [], P, tmp_path / "b", end_ok=True)
     assert m0.consist == pytest.approx(0.25) and "inconsistent" in arb.veto(m0, P)
     assert m1.consist == pytest.approx(0.75)            # the interior clip still counts against the candidate
+
+
+def _lc5_metrics(tmp_path, cands, reads, q):
+    ms = []
+    for cid, seq in cands:
+        pf = circ.map_reads({cid: seq}, reads, q, workdir=tmp_path)[cid]
+        m = arb.Metric(id=cid, source="flye", length=len(seq), circular=False, kind="linear", seq=seq, pcg=13)
+        m._reads = arb._read_indels(pf)
+        ms.append(m)
+    return ms
+
+
+@need_mm2
+def test_lc5_noisy_site_no_candidate_penalised(tmp_path):
+    """Reads split three ways at a homopolymer (as in a read-noisy AT repeat): no version is supported, nobody is bad."""
+    g = _rand(6000, 21)
+    i = g.find("CCC", 2500)
+    alts = [g, g[:i] + "C" + g[i:], g[:i] + g[i + 1:]]
+    q = replace(Params(), threads=2)
+    rng = random.Random(5)
+    reads = []
+    for k in range(21):
+        s = rng.randint(0, 2000)
+        reads.append((f"r{k}", alts[k % 3][s:s + 4000]))
+    ms = _lc5_metrics(tmp_path, [("a", alts[0]), ("b", alts[1])], reads, q)
+    arb.indel_support(ms, q, tmp_path / "ind")
+    assert [m.indel_bad for m in ms] == [0, 0]
+
+
+@need_mm2
+def test_lc5_unsupported_insertion_penalised_against_revcomp_alternative(tmp_path):
+    from mtasm.io.fastx import revcomp
+    g = _rand(6000, 21)
+    i = g.find("CCC", 2500)
+    q = replace(Params(), threads=2)
+    rng = random.Random(3)
+    reads = [(f"r{k}", g[s:s + 4000]) for k, s in enumerate(rng.randint(0, 2000) for _ in range(20))]
+    ms = _lc5_metrics(tmp_path, [("good", revcomp(g)), ("bad", g[:i] + "C" + g[i:])], reads, q)
+    sites = arb.indel_support(ms, q, tmp_path / "ind")
+    by = {m.id: m for m in ms}
+    assert by["bad"].indel_bad >= 1 and by["good"].indel_bad == 0
+    assert sites["bad"][0]["alt"] == "good" and sites["bad"][0]["alt_agree"] >= 0.5 * sites["bad"][0]["alt_span"]

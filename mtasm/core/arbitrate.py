@@ -180,6 +180,29 @@ def _cs_indels(a):
             yield t, "+", arg
 
 
+def _cs_tq(a):
+    """[(target position, query position on the query's forward strand)] at every cs op boundary of a."""
+    t, q, sgn = a.tstart, (a.qstart if a.strand == "+" else a.qend), (1 if a.strand == "+" else -1)
+    pts = [(t, q)]
+    for op, arg in parse_cs(a.tags.get("cs", "")):
+        n = arg if op == ":" else len(arg) if op in "=-+" else 1
+        dt = 0 if op == "+" else n
+        dq = 0 if op == "-" else n
+        t, q = t + dt, q + sgn * dq
+        pts.append((t, q))
+    return pts
+
+
+def _t2q(pts: list, x: int) -> int:
+    """Query position aligned to target position x (pts from _cs_tq; inside an op it moves along with the target)."""
+    for (t0, q0), (t1, q1) in zip(pts, pts[1:]):
+        if t0 <= x <= t1:
+            if t1 == t0:
+                return q0
+            return q0 + (q1 - q0) * (x - t0) // (t1 - t0)
+    return pts[-1][1] if x > pts[-1][0] else pts[0][1]
+
+
 def _read_indels(pf) -> list:
     """[(tstart, tend, sorted indel positions)] of the reads mapped to one candidate (a '-' covers its deleted range)."""
     out = []
@@ -226,7 +249,11 @@ def indel_support(metrics: list, p: Params, wd) -> dict:
     """LC5: for every ordered pair (X, Y) of non-junk candidates, map Y to X (asm5, cs) and test each X-specific indel
     (<= arb_indel_max bp) against X's own read alignments.  A site counts against X when >= arb_indel_min_span reads span
     its window and < arb_indel_support of them agree with X (no read indel inside the window).
-    Returns {id: [{"pos", "op", "seq", "span", "agree"}]} of the failing sites; sets m.indel_bad."""
+    The site counts only when Y's version is itself read-supported (>= arb_indel_min_span reads span the matching
+    window on Y and >= arb_indel_support of them agree with Y): in a read-noisy repeat where no candidate's version is
+    supported, nobody is penalised (q22 10x: AT-microsatellite read noise otherwise outweighed one unsupported +C in ND5).
+    Returns {id: [{"pos", "op", "seq", "span", "agree", "alt", "alt_span", "alt_agree"}]} of the failing sites; sets
+    m.indel_bad."""
     out: dict = {}
     if p.arb_indel_min_span <= 0:
         return out
@@ -235,6 +262,7 @@ def indel_support(metrics: list, p: Params, wd) -> dict:
         return out
     wd = Path(wd)
     wd.mkdir(parents=True, exist_ok=True)
+    by_id = {m.id: m for m in pool}
     for x in pool:
         others = [(y.id, y.seq) for y in pool if y is not x]
         pafs = circ.map_reads({x.id: x.seq}, others, p, preset="asm5", workdir=wd)[x.id]
@@ -246,13 +274,28 @@ def indel_support(metrics: list, p: Params, wd) -> dict:
                 if len(s) > p.arb_indel_max:
                     continue
                 lo, hi = _site_window(x.seq, t, op, s)
-                sites.setdefault((lo, hi), (t, op, s))
+                sites.setdefault((lo, hi), []).append((t, op, s, a))
         bad = []
         L = len(x.seq)
-        for (lo, hi), (t, op, s) in sorted(sites.items())[:500]:
+        for (lo, hi), hits in sorted(sites.items(), key=lambda kv: kv[0])[:500]:
             span, agree = _support(x._reads, lo, hi, L, x.circular)
-            if span >= p.arb_indel_min_span and agree < p.arb_indel_support * span:
-                bad.append({"pos": t, "op": op, "seq": s, "span": span, "agree": agree})
+            if span < p.arb_indel_min_span or agree >= p.arb_indel_support * span:
+                continue
+            alt = None
+            for t, op, s, a in hits:                   # Y's version of the site must itself be read-supported
+                y = by_id.get(a.qname)
+                if y is None:
+                    continue
+                pts = _cs_tq(a)
+                ql, qh = sorted((_t2q(pts, lo), _t2q(pts, hi)))
+                ys, ya = _support(y._reads, ql, qh, len(y.seq), y.circular)
+                if ys >= p.arb_indel_min_span and ya >= p.arb_indel_support * ys:
+                    alt = (y.id, ys, ya)
+                    break
+            if alt:
+                t, op, s, _a = hits[0]
+                bad.append({"pos": t, "op": op, "seq": s, "span": span, "agree": agree,
+                            "alt": alt[0], "alt_span": alt[1], "alt_agree": alt[2]})
         x.indel_bad = len(bad)
         if bad:
             out[x.id] = bad
