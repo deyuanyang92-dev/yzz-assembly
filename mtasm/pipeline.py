@@ -165,6 +165,10 @@ def cleanup_work(run: Run, level: int = 1) -> dict:
         for f in walk(d):
             if f.is_file() and (f.suffix == ".paf" or (level == 0 and f.name == "rec.fq")):
                 cands.append((d.name, f))
+            elif f.is_file() and f.parent.name == "sample" and f.suffix != ".json":        # E3: the escalated sample (the seed escalation's reads)
+                cands.append((d.name, f))
+            elif f.is_file() and "seed" in f.relative_to(d).parts[:1] and f.name != ".done" and f.suffix not in (".json", ".fa", ".log"):
+                cands.append((d.name, f))                                                  # E3: syncasm intermediates of the escalated seed
     for f in walk(sd_dir):                                   # syncasm intermediates; keep seed.json, *.fa, .done
         if f.is_file() and f.name != ".done" and f.suffix not in (".json", ".fa", ".log"):
             cands.append(("seed", f))
@@ -408,8 +412,9 @@ def mitom_required(annotate: str) -> str | None:
 # P1 auto escalation (docs/PLAN_beat_himt_20261209.md P1): a sampled run that is too shallow resamples at escalate_mult x the size.
 # Level k sample = {reads with u(seed, id) < frac_k}; frac grows with the limit, so level k+1 is a superset of level k (same salt) and
 # the new reads are exactly those with u >= frac_k (never a file prefix). Recruit runs on the new reads only and is merged into the
-# reads recruited before; the core is rerun on the merged set. Trigger (a): recruited depth < escalate_depth before the core;
-# (b): the core gave a non-complete result with repeat_unspanned / low_depth. escalate_depth <= 0 (--no-escalate): off.
+# reads recruited before; the core is rerun on the merged set. PLAN 8.2 (R2) triggers: E1 recruited depth < escalate_pre_depth (= min_depth, 5x)
+# before the core; E2 after the core only when the result is not clean_complete and has a depth / repeat-span reason; E3 the seed is
+# foreign_only / not_found (resample, rerun the seed on the larger sample, recruit from scratch). escalate_depth <= 0 (--no-escalate): off.
 # ---------------------------------------------------------------------------------------------------------------------
 def _next_limit(p: Params, info: dict) -> int:
     """Input size (bases) of the next escalation level, 0 when escalation is off, the data is already used in full, or the cap is reached."""
@@ -420,12 +425,74 @@ def _next_limit(p: Params, info: dict) -> int:
     return nxt if nxt > cur else 0
 
 
-def _post_core_trigger(res: dict) -> str | None:
-    """Trigger (b): no complete molecule and a depth / repeat-span reason (a complete or complete_with_partial run is never escalated)."""
-    if res.get("status") in ("complete", "complete_with_partial"):
-        return None
-    hit = ({r.get("reason") for r in res.get("replicons", [])} | set(res.get("reasons", []))) & {"repeat_unspanned", "low_depth"}
-    return "core:" + "+".join(sorted(hit)) if hit else None
+ESC_REASONS = frozenset({"repeat_unspanned", "repeat_masked_broken", "low_depth"})
+
+
+def _mains(res: dict) -> list:
+    return [r for r in res.get("replicons", []) if r.get("role") == "mt" and r.get("verdict") in ("circle", "linear_molecule")]
+
+
+def clean_complete(res: dict, p: Params) -> bool:
+    """E2: status complete / complete_with_partial and every main mt molecule (verdict circle | linear_molecule) has depth >= min_depth, a reason outside
+    ESC_REASONS and, when a repeat check applies (repcheck != none), span_reads >= span_min_reads. No main molecule: False."""
+    if res.get("status") not in ("complete", "complete_with_partial"):
+        return False
+    mains = _mains(res)
+    if not mains:
+        return False
+    for r in mains:
+        if (r.get("depth") or 0) < p.min_depth or r.get("reason") in ESC_REASONS:
+            return False
+        if r.get("repcheck") not in (None, "none") and (r.get("span_reads") or 0) < p.span_min_reads:
+            return False
+    return True
+
+
+def _post_core_decision(res: dict, p: Params) -> tuple:
+    """E2 / E4: (trigger, skipped). clean_complete -> (None, "clean_complete depth=<min main depth>"). Otherwise escalate only for a depth /
+    repeat-span reason (ESC_REASONS in the result or any replicon) or a main molecule below min_depth; structural reasons (no_unique_start,
+    unresolved, ...) do not escalate -> (None, "no_depth_reason:<reasons>")."""
+    if clean_complete(res, p):
+        return None, "clean_complete depth=" + format(min(r["depth"] for r in _mains(res)), "g")
+    hit = ({r.get("reason") for r in res.get("replicons", [])} | set(res.get("reasons", []))) & ESC_REASONS
+    if hit:
+        return "core:" + "+".join(sorted(hit)), None
+    if any((r.get("depth") or 0) < p.min_depth for r in _mains(res)):
+        return f"core:main_depth<{p.min_depth:g}", None
+    return None, "no_depth_reason:" + ("+".join(sorted(str(x) for x in res.get("reasons", []))) or str(res.get("status")))
+
+
+def _post_core_trigger(res: dict, p: Params) -> str | None:
+    return _post_core_decision(res, p)[0]
+
+
+def _escalate_seed(run: Run, n: int, nlim: int, trig: str, inputs: list, info: dict, seed_mode: str) -> dict:
+    """E3, stage escalate<n>: the seed was foreign_only / not_found on a sample of info["limit"] bases. Resample the inputs at nlim bases (same seed /
+    salt: superset of the first sample), rerun the seed on it with syncasm's subset limit raised to the new size (capped by
+    syncasm_escalate_max_bases) and no subset fallback. The caller recruits from scratch on the new sample when the new seed is ok.
+    Returns {"escalation", "seed", "sample", "path"}. When the seed is still not ok the big temporary files are deleted here."""
+    p = run.p
+    wd = run.work / f"escalate{n}"
+    t0, c0 = time.time(), _cpu()
+    i2 = smp.sample(inputs, wd / "sample", p, max_bases=nlim)
+    cap = int(p.syncasm_escalate_max_bases)
+    # no-subset when the sample fits under the cap (10% slack: the size estimate of the sample file is not exact)
+    p2 = dataclasses.replace(p, syncasm_max_bases=cap if nlim > cap else int(nlim * 1.1), syncasm_fallback_gb=0.0)
+    r = sd.seed(i2["path"], p2, wd / "seed", seed_mode, fallback=False)
+    sd_json = json.loads(json.dumps(r.__dict__, default=str))
+    (wd / "seed").mkdir(parents=True, exist_ok=True)
+    atomic_write(wd / "seed" / "seed.json", json.dumps(sd_json))
+    e = {"level": n, "trigger": trig, "limit_from": int(info["limit"]), "limit_to": nlim, "frac_from": info["frac"],
+         "frac_to": i2["frac"], "seed_status": r.status, "seed_hit": r.n_hit, "seed_unitigs": r.n_unitigs, "syncasm_max_bases": p2.syncasm_max_bases,
+         "wall": round(time.time() - t0, 2), "cpu": round(_cpu() - c0, 2)}
+    if r.status != "ok":
+        for f in list((wd / "sample").glob("*")) + [x for x in (wd / "seed").rglob("*") if x.is_file() and x.suffix not in (".json", ".fa", ".log")]:
+            try:
+                f.unlink()
+            except OSError:
+                pass
+    return {"escalation": e, "seed": sd_json, "path": i2["path"],
+            "sample": {k: i2[k] for k in ("est_bases", "exact", "limit", "seed", "salt", "frac")}}
 
 
 def _escalate(run: Run, n: int, nlim: int, trig: str, inputs: list, info: dict, prev: dict, seed: dict) -> dict:
@@ -505,18 +572,43 @@ def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=F
             atomic_write(sj, json.dumps(r.__dict__, default=str))
         run.timed("seed", f_seed, st)
         seed = json.loads(sj.read_text())
-        ev.update(seed_mode=seed["mode"], seed_unitigs=seed["n_unitigs"], seed_hit=seed["n_hit"], seed_bait=len(seed["ids"]))
-        if seed.get("subset_frac", 1.0) < 1.0:
-            ev["seed_subset_frac"] = round(seed["subset_frac"], 4)
-            if seed.get("subset_fallback"):
-                ev["seed_subset_fallback"] = seed["subset_fallback"]
-        if seed["weak"]:
-            ev["weak_seed"] = True
-        if seed["taxon_unchecked"]:
-            ev["taxon_unchecked"] = True
+        esc: list = []                               # escalation log (status.json "escalation"); E3 (seed level) and the core levels share the step count
+        lvl = 0
+
+        def seed_evidence(seed):
+            ev.update(seed_mode=seed["mode"], seed_unitigs=seed["n_unitigs"], seed_hit=seed["n_hit"], seed_bait=len(seed["ids"]))
+            if seed.get("subset_frac", 1.0) < 1.0:
+                ev["seed_subset_frac"] = round(seed["subset_frac"], 4)
+                if seed.get("subset_fallback"):
+                    ev["seed_subset_fallback"] = seed["subset_fallback"]
+            if seed["weak"]:
+                ev["weak_seed"] = True
+            if seed["taxon_unchecked"]:
+                ev["taxon_unchecked"] = True
+            if seed["groups"]:
+                ev["foreign_groups"] = seed["groups"]
+        seed_evidence(seed)
         terminal = seed["status"] if seed["status"] != "ok" else None
-        if seed["groups"]:
-            ev["foreign_groups"] = seed["groups"]
+        # ---- E3 (PLAN 8.2): seed foreign_only / not_found on a sample (frac < 1): resample at escalate_mult x, rerun the seed there (syncasm on the
+        # larger sample, no subset fallback), at most once (shares escalate_steps with the core levels); an ok seed is recruited from scratch below.
+        if terminal in ("foreign_only", "not_found") and assembler == "sdbg" and not run.over_budget():
+            nlim = _next_limit(p, info) if lvl < p.escalate_steps else 0
+            if nlim:
+                trig3 = f"seed_{terminal}"
+                ej = run.work / "escalate1" / "esc.json"
+                est = run.stage("escalate1", [reads], [ej], extra=f"limit={nlim}|seed_mode={seed_mode}")
+                run.status["escalation"] = esc
+
+                def f_escalate_seed():
+                    atomic_write(ej, json.dumps(_escalate_seed(run, 1, nlim, trig3, inputs, info, seed_mode)))
+                run.timed("escalate1", f_escalate_seed, est)
+                ejd = json.loads(ej.read_text())
+                esc.append(ejd["escalation"])
+                lvl = 1
+                info, seed = ejd["sample"], ejd["seed"]
+                reads = ejd["path"]
+                seed_evidence(seed)
+                terminal = seed["status"] if seed["status"] != "ok" else None
         cache: dict = {}
         rec: dict | None = None
         rec_fq = reads
@@ -581,9 +673,7 @@ def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=F
                 _core_graph(run, g, None, rec_fq, cj, utg_src=fgfa, terminal=None if g.nodes else "not_found")
             run.timed("core", f_core_flye, st)
         else:
-            esc: list = []
             run.status["escalation"] = esc
-            lvl = 0
             while True:
                 trig = None
                 nlim = _next_limit(p, info) if (rec is not None and not terminal and assembler == "sdbg" and lvl < p.escalate_steps
@@ -594,15 +684,17 @@ def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=F
                                     extra=f"limit={nlim}")
                     if run.resume and est.done():        # the same escalation was already done by the earlier run: reuse it
                         trig = "resume"
-                    elif rec["depth"] < p.escalate_depth:
-                        trig = f"depth<{p.escalate_depth:g}"
+                    elif rec["depth"] < (p.escalate_pre_depth or p.min_depth):        # E1: hard floor only; shallow-but-ok depth is judged after the core
+                        trig = f"pre:depth<{(p.escalate_pre_depth or p.min_depth):g}"
                 if trig is None:
                     st = run.stage("core", [rec_fq] if not terminal else [], [cj])
                     if terminal:
                         st.params_hash += "|" + terminal
                     run.timed("core", lambda: _core(run, rec_fq, assembler, cache, cj, terminal), st)
                     if nlim:
-                        trig = _post_core_trigger(json.loads(cj.read_text()))
+                        trig, skipped = _post_core_decision(json.loads(cj.read_text()), p)       # E2 / E4
+                        if trig is None:
+                            run.status["escalation_skipped"] = skipped
                 if trig is None:
                     break
                 prev = rec
