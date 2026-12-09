@@ -160,7 +160,7 @@ def decide(rs: RepliconSet, p: Params | None = None, has_reads: bool = True, ter
         d.excluded.append(r)
     d.excluded.extend(rs.redundant)                  # S9 F: contained in an mt ring; listed, never partial
     if foreign_probe is not None and p.foreign_extra:
-        foreign.apply(d, p, foreign_probe)             # R1-B (PLAN_beat_himt 7.3): after numt_partial
+        foreign.apply(d, p, foreign_probe, has_reads)             # R1-B (PLAN_beat_himt 7.3): after numt_partial
     for r in d.mt_circles + d.mt_partial:
         L = r.best.length if r.best is not None else 0
         if L and L < p.screen_min:

@@ -61,10 +61,21 @@ def test_rule_f2_veto_and_unknowns():
     assert not fx.foreign_extra(ev, P)[0]
 
 
-def test_redundant_into_rule():
-    assert fx.redundant_into(0.96, 0.97, 0.0, 30.0, P) and fx.redundant_into(0.96, 0.97, 10.0, 30.0, P)
-    assert not fx.redundant_into(0.96, 0.97, 40.0, 30.0, P)           # deeper than the container: independent
-    assert not fx.redundant_into(0.94, 0.99, 0.0, 30.0, P) and not fx.redundant_into(0.99, 0.94, 0.0, 30.0, P)
+def test_redundant_into_tiers():
+    ri = fx.redundant_into
+    # tier 1: reads, depth(Z) > 0, depth(Y) == 0 -> identity 0.85
+    assert ri(0.99, 0.90, 0.0, 30.0, True, P)                          # positive: dy = 0, ident 0.90
+    assert ri(0.99, 0.9506, 0.0, 5.0, True, P) and not ri(0.99, 0.84, 0.0, 30.0, True, P)
+    # tier 2: depth(Y) > 0 -> identity 0.98 and dy <= dz
+    assert ri(0.99, 0.985, 3.0, 30.0, True, P)                         # positive
+    assert not ri(0.99, 0.96, 3.0, 30.0, True, P)                      # negative: dy = 3, ident 0.96 -> kept (real variant)
+    assert not ri(0.99, 0.99, 40.0, 30.0, True, P)                     # deeper than the container: independent
+    # tier 3: no reads -> identity 0.98
+    assert ri(0.99, 0.985, 0.0, 0.0, False, P)                         # positive
+    assert not ri(0.99, 0.96, 0.0, 0.0, False, P)                      # negative: no reads, ident 0.96 -> kept
+    assert not ri(0.99, 0.96, 0.0, 0.0, True, P)                       # reads but depth(Z) == 0 too: no depth evidence, same as tier 3
+    assert not ri(0.94, 0.99, 0.0, 30.0, True, P) and not ri(0.94, 0.99, 0.0, 0.0, False, P)   # cover below 0.95
+    assert P.redundant_zero_identity == 0.85 and P.redundant_ext_identity == 0.98
 
 
 # ------------------------------------------------------------------------------------------------ apply() with a fake probe
@@ -80,6 +91,18 @@ class FakeProbe:
 
     def contained(self, y, z):
         return self.cont.get((y.id, z.id), (0.0, 0.0))
+
+
+def test_apply_c3_tier_by_has_reads():
+    main, c0, c1, c3 = _pione_like()
+    cont = {("c3", "c2"): (1.0, 0.96)}
+    d = _decision(main, c3)
+    fx.apply(d, P, FakeProbe(cont=cont), True)                          # depth(c3) = 0, reads: 0.96 >= 0.85 -> redundant
+    assert d.mt_partial == [] and d.excluded[0].reason == "redundant"
+    main, c0, c1, c3 = _pione_like()
+    d = _decision(main, c3)
+    fx.apply(d, P, FakeProbe(cont=cont), False)                         # no reads: 0.96 < 0.98 -> kept
+    assert [r.id for r in d.mt_partial] == ["c3"] and d.excluded == []
 
 
 def _pione_like():
@@ -144,7 +167,7 @@ def test_apply_extra_ring_tested_and_main_split():
     assert probe.asked == ["c4"] and [r.id for r in d.mt_circles] == ["c2", "c9"] and d.excluded[0].reason == "foreign_mt"
 
 
-def test_protein_frameshift_alignment_uses_three_frames():
+def test_protein_frameshift_alignment_longest_stopfree_stretch():
     rng = random.Random(3)
     aa = "".join(rng.choice("ACDEFGHIKLNPQRSTVY") for _ in range(120))
     cds = _backtranslate(aa, rng)
@@ -153,7 +176,7 @@ def test_protein_frameshift_alignment_uses_three_frames():
     fs = cds[:180] + "A" + cds[180:]                                          # one inserted base: alignment length % 3 == 1
     h2 = GeneHit("COX1", "x", 0, len(fs), 1, 100.0, 1.0, "fake")
     p = fx._protein(fs, h2, 1)
-    assert aa[:55] in p                                                       # the in-frame stretch before the indel survives
+    assert len(p) >= 55 and (aa[:55] in p or aa[-55:] in p)                    # the longest stop-free stretch (one side of the indel) survives
     rc = str(__import__("Bio.Seq", fromlist=["Seq"]).Seq(cds).reverse_complement())
     assert fx._protein(rc, GeneHit("COX1", "x", 0, len(rc), -1, 100.0, 1.0, "fake"), 1) == aa
 
@@ -211,7 +234,7 @@ def test_probe_contained(tmp_path):
     u = _rep("u", _rand(1200, 10), [], 0.0)
     probe = fx.ForeignProbe(P, tmp_path)
     cov, ident = probe.contained(y, z)
-    assert cov >= 0.95 and ident >= 0.95 and fx.redundant_into(cov, ident, 0.0, 30.0, P)
+    assert cov >= 0.95 and ident >= 0.95 and fx.redundant_into(cov, ident, 0.0, 30.0, True, P)
     assert probe.contained(u, z)[0] < 0.5
 
 
@@ -246,3 +269,83 @@ def test_cli_flag():
     from mtasm import cli
     src = open(cli.__file__).read()
     assert "--foreign-extra" in src and "--no-foreign-extra" in src and "p.foreign_extra = args.foreign_extra" in src
+
+
+# ------------------------------------------------------------------------------------------------ R3 9.2 additions
+@needs_tools
+def test_probe_frameshift_blastx_full_length_identity(tmp_path):
+    """A 1 bp insertion in the X gene: blastx --frameshift 15 aligns the full length (identity per site, same-named gene)."""
+    rng = random.Random(11)
+    letters = "ACDEFGHIKLNPQRSTVY"
+    aas = [(g, "M" + "".join(rng.choice(letters) for _ in range(300))) for g in PCGS]
+    main = _gene_replicon("m", aas, rng, 40.0, "circle")
+    xa = [(g, _diverged(a, 0.6, rng)) for g, a in aas[:3]]
+    x = _gene_replicon("x", xa, rng, 4.0, "partial")
+    g0 = x.best.genes[0]
+    cut = g0.start + 450
+    fs = x.best.seq[:cut] + "A" + x.best.seq[cut:]                       # one inserted base inside gene 1
+    shift = lambda h: h if h.start < cut else GeneHit(h.gene, h.node, h.start + 1, h.end + 1, h.strand, h.score, h.qcov, h.source)
+    genes = [GeneHit(h.gene, h.node, h.start, h.end + 1, h.strand, h.score, h.qcov, h.source) if h is g0 else shift(h) for h in x.best.genes]
+    xf = Replicon(id="xf", best=PathCand(id="xf", seq=fs, length=len(fs), genes=genes), verdict="partial", reason="linear_molecule", depth=4.0)
+    probe = fx.ForeignProbe(P, tmp_path)
+    ev = probe.evidence(xf, [main])
+    assert ev["f1_cov"] < 0.05
+    by = {e["gene"]: e for e in ev["pcg"]}
+    assert set(by) == {"COX1", "COX2", "COX3"} and all(e["best"] == e["gene"] for e in by.values())
+    assert 0.4 < by["COX1"]["ident"] < 0.8                                # full-length identity of the frameshifted gene (not one fragment)
+    assert fx.foreign_extra({**ev, "gc_m": 45.0, "gc_x": 30.0}, P)[0]
+
+
+@needs_tools
+def test_probe_f1_shortcircuit(tmp_path):
+    """Nucleotide copy of the main ring -> F1 fails and blastx is skipped (the pident >= 80 filter itself is exercised by the real runs)."""
+    rng = random.Random(5)
+    letters = "ACDEFGHIKLNPQRSTVY"
+    aas = [(g, "M" + "".join(rng.choice(letters) for _ in range(300))) for g in PCGS]
+    main = _gene_replicon("m", aas, rng, 40.0, "circle")
+    copy = _rep("c", main.best.seq[:3000], [("COX1", 0, 300), ("COX2", 400, 700)], 4.0)
+    probe = fx.ForeignProbe(P, tmp_path)
+    ev = probe.evidence(copy, [main])
+    assert ev["f1_cov"] > 0.9 and ev.get("skipped") == "F1" and ev["pcg"] == []
+    ok, d = fx.foreign_extra(ev, P)
+    assert not ok and d["failed"] == ["F1"]                               # F2 / F3 not reported as failed when skipped
+    assert P.foreign_f1_min_pid == 80.0 and "foreign_f1_min_pid" in STAGE_FIELDS["core"]
+
+
+def test_rule_f2_distinct_genes_and_sites():
+    ev = _ev(ident=(0.5, 0.55), names=("COX1", "COX1"))                  # two sites of the same gene: one distinct gene
+    assert fx.foreign_extra(ev, P)[1]["failed"] == ["F2"]
+    ev = _ev(); ev["pcg"].append({"gene": "ND4", "best": "ND4", "ident": 0.5})   # site outside every annotated interval: counts, never vetoes
+    ok, d = fx.foreign_extra(ev, P)
+    assert ok and d["F2_n_pcg"] == 3
+
+
+def test_apply_entry_gate_one_annotated_pcg():
+    """H2: a partial with one annotated PCG in the draft is still probed (blastx may find more genes)."""
+    main, _, _, _ = _pione_like()
+    one = _rep("c1", _rand(5840, 3), [("COX1", 10, 400)], 4.0)
+    probe = FakeProbe(ev={"c1": {**_ev(), "pcg": _ev()["pcg"] + [{"gene": "ND4", "best": "ND4", "ident": 0.5}]}})
+    d = _decision(main, one)
+    fx.apply(d, P, probe)
+    assert probe.asked == ["c1"] and d.excluded[0].reason == "foreign_mt"
+    d = _decision(main, _rep("c5", _rand(3000, 4), [], 4.0))
+    probe = FakeProbe()
+    fx.apply(d, P, probe)
+    assert probe.asked == []                                              # 0 annotated PCG: not probed
+
+
+def test_pcg_entries_veto_and_unannotated_sites():
+    probe = fx.ForeignProbe(P, "/tmp/unused_foreign_probe_entries")
+    x = _rep("x", _rand(4000, 1), [("COX1", 100, 1000), ("COX2", 1200, 2000), ("ND1", 2500, 3200)], 4.0)
+    sites = [{"gene": "COX1", "ident": 0.5, "start": 110, "end": 990, "bits": 300.0},
+             {"gene": "ND4", "ident": 0.5, "start": 1210, "end": 1990, "bits": 200.0},         # COX2 interval holds an ND4 site: mismatch
+             {"gene": "CYTB", "ident": 0.6, "start": 3300, "end": 3900, "bits": 100.0}]        # outside every annotated interval
+    ents = {(e["gene"], e["best"]): e for e in probe._pcg_entries(x, sites)}
+    assert ("COX1", "COX1") in ents and ("COX2", "ND4") in ents and ("ND1", None) in ents and ("CYTB", "CYTB") in ents
+    ok, d = fx.foreign_extra({**_ev(), "pcg": list(ents.values())}, P)
+    assert not ok and set(d["F2_veto"]) == {"COX2", "ND1"}
+
+
+def test_evidence_text_and_writer_polished_flag():
+    from mtasm.export import writer
+    assert "polished=no" in open(writer.__file__).read()

@@ -2,17 +2,22 @@
 
 A non-main sequence X (partial / linear / extra ring) is a FOREIGN mt (another organism's mitochondrion carried in the library:
 contamination, symbiont, cross-run bleed) when ALL of
-  F1  no nucleotide homology to the main ring(s): fraction of X aligned (minimap2 asm20 + default (mega)blastn e <= foreign_blastn_evalue; megablast reproduces the plan's 0 / 0 on Pione, -task blastn finds 65%-identity diverged blocks of 150-540 bp) < foreign_f1_max
-  F2  only diverged duplicate genes: X has >= foreign_min_pcg PCGs; every PCG of X has its best diamond blastp hit among ALL main-ring
-      proteins on the same-named gene, and the median aa identity of those hits is < foreign_aa_max. ANY PCG of X that has no
-      same-named main-ring counterpart (no hit, or best hit is another gene, or the main ring lacks the gene) vetoes: a fragment that
-      carries a gene the main ring lacks is a real second chromosome and is never foreign.
+  F1  no nucleotide homology to the main ring(s): fraction of X aligned (minimap2 asm20 + default megablast e <= foreign_blastn_evalue,
+      only blocks with pident >= foreign_f1_min_pid; megablast on purpose: F1 excludes NUMT / redundant copies (>= ~90% nt), the ~65% blocks
+      that -task blastn finds between any two metazoan orthologs must not count) < foreign_f1_max
+  F2  only diverged duplicate genes (R3 9.2 M3): the FULL sequence of X is searched with diamond blastx --frameshift 15 against ALL
+      main-ring PCG proteins; non-overlapping sites (greedy by bitscore, overlap < 30%) give gene = best hit's gene and identity. X has
+      sites for >= foreign_min_pcg distinct genes and the median site identity is < foreign_aa_max. VETO: an annotated PCG interval of X
+      without a same-named site, or any site whose best hit is not the annotated gene of its interval (a fragment that carries a gene the
+      main ring lacks is a real second chromosome and is never foreign).
   F3  at least one independent hint: (a) |GC(X) - GC(main)| >= foreign_gc_diff points, (b) depth(X)/depth(main) < foreign_depth_ratio,
-      (c) taxon vote in_frac(X) < foreign_in_frac (needs --taxon).
+      (c) taxon vote in_frac(X) < foreign_in_frac (needs --taxon and hits on >= 2 distinct genes of X).
 Pure rules (foreign_extra, redundant_into) take precomputed evidence so asmqc can reuse them; ForeignProbe computes the evidence
-with minimap2 / blastn / diamond. apply() is called by decide.decide() after the NUMT rule. Relaxed redundancy (c3): a partial Y
-contained (cover >= redundant_ext_cov at identity >= redundant_ext_identity) in another sequence Z, with depth(Y) == 0 or <= depth(Z),
-inherits Z's fate (redundant, or foreign_mt when Z is foreign).
+with minimap2 / blastn / diamond. apply() is called by decide.decide() after the NUMT rule. Relaxed redundancy (c3, R3 9.1, three tiers):
+a partial Y contained (cover >= redundant_ext_cov) in another sequence Z inherits Z's fate (redundant, or foreign_mt when Z is foreign) when
+  1. reads exist, depth(Z) > 0 and depth(Y) == 0 (no read belongs to Y: a graph artefact) and identity >= redundant_zero_identity (0.85)
+  2. depth(Y) > 0, identity >= redundant_ext_identity (0.98) and depth(Y) <= depth(Z)
+  3. no reads at all (or depth(Z) == 0 too: no depth evidence), identity >= redundant_ext_identity (0.98).
 """
 from __future__ import annotations
 import statistics
@@ -37,18 +42,22 @@ def gc_percent(seq: str) -> float:
 def foreign_extra(ev: dict, p: Params) -> tuple:
     """Pure F1-F3 rule. ev keys:
       f1_cov     fraction of X with nucleotide homology to the main ring(s)
-      pcg        [{"gene": name, "best": same/other gene name of the best main-ring blastp hit or None, "ident": 0..1 or None}]
+      pcg        [{"gene": annotated (or site) gene name, "best": gene of the best main-ring blastx site on it or None, "ident": 0..1 or None}]
+                 one entry per annotated PCG interval of X plus one per site outside every annotated interval; F2 counts the distinct
+                 "best" genes with an identity
+      skipped    "F1" when F1 failed and the blastx step was skipped (L3)
       gc_x, gc_m GC percent of X / of the main ring(s)
       depth_ratio depth(X)/depth(main) or None (unknown)
       in_frac    taxon vote in_frac of X or None (no taxon / no hit)
     Returns (is_foreign, detail); detail carries every number and the failed rule codes."""
     pcg = ev.get("pcg") or []
     idents = [x["ident"] for x in pcg if x.get("ident") is not None]
+    genes = {x["best"] for x in pcg if x.get("ident") is not None and x.get("best")}
     f1 = ev.get("f1_cov")
     f1_ok = f1 is not None and f1 < p.foreign_f1_max
     vetoed = [x["gene"] for x in pcg if not x.get("best") or x["best"] != x["gene"] or x.get("ident") is None]
     med = statistics.median(idents) if idents else None
-    f2_ok = len(pcg) >= p.foreign_min_pcg and not vetoed and med is not None and med < p.foreign_aa_max
+    f2_ok = len(genes) >= p.foreign_min_pcg and not vetoed and med is not None and med < p.foreign_aa_max
     gc_x, gc_m = ev.get("gc_x"), ev.get("gc_m")
     a = gc_x is not None and gc_m is not None and abs(gc_x - gc_m) >= p.foreign_gc_diff
     dr = ev.get("depth_ratio")
@@ -57,7 +66,9 @@ def foreign_extra(ev: dict, p: Params) -> tuple:
     c = inf is not None and inf < p.foreign_in_frac
     f3_ok = a or b or c
     failed = [n for n, ok in (("F1", f1_ok), ("F2", f2_ok), ("F3", f3_ok)) if not ok]
-    detail = {"F1_cov": None if f1 is None else round(f1, 4), "F2_n_pcg": len(pcg), "F2_median_aa": None if med is None else round(med, 3),
+    if ev.get("skipped") and not f1_ok:                 # F1 failed first: F2 / F3 were not evaluated (diamond skipped)
+        failed = ["F1"]
+    detail = {"F1_cov": None if f1 is None else round(f1, 4), "F2_n_pcg": len(genes), "F2_median_aa": None if med is None else round(med, 3),
               "F2_veto": vetoed, "F3a_gc": a, "F3b_depth": b, "F3c_taxon": c,
               "gc_x": None if gc_x is None else round(gc_x, 1), "gc_main": None if gc_m is None else round(gc_m, 1),
               "depth_ratio": None if dr is None else round(dr, 3), "in_frac": None if inf is None else round(inf, 3),
@@ -65,9 +76,18 @@ def foreign_extra(ev: dict, p: Params) -> tuple:
     return (not failed), detail
 
 
-def redundant_into(cov: float, identity: float, depth_y: float, depth_z: float, p: Params) -> bool:
-    """Pure c3 rule: Y is contained in Z (cover / identity) and has no independent read support (depth 0) or is not deeper than Z."""
-    return cov >= p.redundant_ext_cov and identity >= p.redundant_ext_identity and (depth_y <= 0 or depth_y <= depth_z)
+def redundant_into(cov: float, identity: float, depth_y: float, depth_z: float, has_reads: bool, p: Params) -> bool:
+    """Pure c3 rule (R3 9.1, three tiers). Y is covered by Z at cov >= redundant_ext_cov and
+      1. has_reads, depth_z > 0, depth_y == 0 : identity >= redundant_zero_identity (no read comes from Y: a graph artefact)
+      2. depth_y > 0                           : identity >= redundant_ext_identity and depth_y <= depth_z
+      3. otherwise (no reads, or no depth evidence in either: depth_y == depth_z == 0): identity >= redundant_ext_identity."""
+    if cov < p.redundant_ext_cov:
+        return False
+    if has_reads and depth_z > 0 and depth_y <= 0:
+        return identity >= p.redundant_zero_identity
+    if depth_y > 0:
+        return identity >= p.redundant_ext_identity and depth_y <= depth_z
+    return identity >= p.redundant_ext_identity
 
 
 def evidence_text(detail: dict) -> str:
@@ -98,15 +118,35 @@ def _ref_seq(r) -> str:
 
 
 def _protein(seq: str, h, gencode: int) -> str:
+    """Protein of a main-ring PCG hit. In-frame (length % 3 == 0): plain translation; otherwise (a frameshift alignment of the draft ring)
+    the longest stop-free stretch over the three frames."""
     from Bio.Seq import Seq
     s = seq[h.start:h.end]
     if h.strand < 0:
         s = str(Seq(s).reverse_complement())
     if len(s) % 3 == 0:
         return str(Seq(s).translate(table=gencode)).rstrip("*").replace("*", "X")
-    # a diamond frameshift alignment (length not a multiple of 3, e.g. one indel in the gene): a single frame is garbage after the
-    # indel, so all three frames are joined with X and the local alignment picks the in-frame stretches
-    return "X".join(str(Seq(s[f: f + (len(s) - f) // 3 * 3]).translate(table=gencode)).replace("*", "X") for f in range(3))
+    best = ""
+    for f in range(3):
+        for seg in str(Seq(s[f: f + (len(s) - f) // 3 * 3]).translate(table=gencode)).split("*"):
+            if len(seg) > len(best):
+                best = seg
+    return best
+
+
+def _tax_genes(path, qid: str) -> int:
+    """Distinct genes (sseqid field 2: acc|gene|...) among the taxon-vote hits (tax.dmd) of one query."""
+    genes: set = set()
+    try:
+        for line in open(path):
+            f = line.rstrip("\n").split("\t")
+            if len(f) >= 2 and f[0] == qid:
+                parts = f[1].split("|")
+                if len(parts) > 1:
+                    genes.add(parts[1].lower())
+    except OSError:
+        pass
+    return len(genes)
 
 
 def _pcg_hits(r, p: Params) -> list:
@@ -140,10 +180,10 @@ class ForeignProbe:
             try:
                 with open(out, "wb") as fh:
                     tools.run(["blastn", "-query", wd / "x.fa", "-subject", wd / "m.fa", "-evalue", p.foreign_blastn_evalue,
-                               "-outfmt", "6 qstart qend", "-num_threads", max(1, p.threads)], log=wd / "blastn.log", stdout=fh, timeout=p.tool_timeout)
+                               "-outfmt", "6 qstart qend pident", "-num_threads", max(1, p.threads)], log=wd / "blastn.log", stdout=fh, timeout=p.tool_timeout)
                 for line in open(out):
                     f = line.split()
-                    if len(f) >= 2:
+                    if len(f) >= 3 and float(f[2]) >= p.foreign_f1_min_pid:      # only high-identity homology counts (R3 9.2 M1)
                         a, b = int(f[0]), int(f[1])
                         iv.append((min(a, b) - 1, max(a, b)))
             except tools.ToolError as e:
@@ -151,58 +191,97 @@ class ForeignProbe:
         return min(1.0, _union(iv) / max(1, L))
 
     # F2 -----------------------------------------------------------------------------------------
-    def _proteins(self, x, mains, wd: Path) -> tuple:
-        """(X PCG proteins [(gene, aa)], main-ring proteins {pid: (gene, aa)})."""
+    def _main_proteins(self, mains) -> dict:
+        """{pid: (gene, aa)} of every main-ring PCG (drafts of the main ring: deep, few frameshifts)."""
         p = self.p
-        xs = [(h.gene, _protein(x.best.seq, h, p.gencode)) for h in _pcg_hits(x, p)]
         mp: dict = {}
         for m in mains:
             for j, h in enumerate(_pcg_hits(m, p)):
-                mp[f"{h.gene}|{m.id}|{j}"] = (h.gene, _protein(m.best.seq, h, p.gencode))
-        return [(g, a) for g, a in xs if len(a) >= 20], {k: v for k, v in mp.items() if len(v[1]) >= 20}
+                aa = _protein(m.best.seq, h, p.gencode)
+                if len(aa) >= 20:
+                    mp[f"{h.gene}|{m.id}|{j}"] = (h.gene, aa)
+        return mp
 
-    def _blastp(self, xs: list, mp: dict, wd: Path) -> list:
-        """[{gene, best, ident}] per X protein; best = gene name of the best main-ring hit (None = no hit)."""
+    def _sites(self, x, mp: dict, wd: Path) -> list:
+        """Non-overlapping blastx sites of the FULL X against the main-ring proteins (diamond --frameshift 15, native frameshift handling):
+        [{gene, ident, start, end, bits}] (0-based half-open on X), greedy by bitscore, overlap < 30% of the shorter site."""
         p = self.p
         from ..io.fastx import write_fasta
-        res = [{"gene": g, "best": None, "ident": None} for g, _ in xs]
-        if not xs or not mp:
-            return res
+        if not mp or not x.best.seq:
+            return []
+        write_fasta(wd / "xfull.fa", [("x", x.best.seq)], width=0)
         write_fasta(wd / "m.faa", [(k, v[1]) for k, v in mp.items()], width=0)
-        write_fasta(wd / "x.faa", [(f"x{i}", a) for i, (_, a) in enumerate(xs)], width=0)
         tools.run(["diamond", "makedb", "--in", wd / "m.faa", "-d", wd / "mdb", "--quiet"], log=wd / "diamond.log", timeout=p.tool_timeout)
-        out = wd / "blastp.tsv"
-        tools.run(["diamond", "blastp", "-q", wd / "x.faa", "-d", wd / "mdb", "--ultra-sensitive", "-e", p.foreign_blastp_evalue, "-k", 1,
-                   "--threads", 1, "--quiet", "-f", 6, "qseqid", "sseqid", "pident", "-o", out], log=wd / "diamond.log", timeout=p.tool_timeout)
+        out = wd / "blastx.tsv"
+        tools.run(["diamond", "blastx", "-q", wd / "xfull.fa", "-d", wd / "mdb", "--frameshift", 15, "--query-gencode", p.gencode,
+                   "--ultra-sensitive", "-e", p.foreign_blastp_evalue, "-k", 100, "--threads", 1, "--quiet",
+                   "-f", 6, "qseqid", "sseqid", "pident", "qstart", "qend", "bitscore", "-o", out], log=wd / "diamond.log", timeout=p.tool_timeout)
+        rows = []
         if out.exists():
             for line in open(out):
                 f = line.rstrip("\n").split("\t")
-                if len(f) >= 3 and f[0].startswith("x"):
-                    i = int(f[0][1:])
-                    if res[i]["best"] is None:
-                        res[i].update(best=f[1].split("|")[0], ident=float(f[2]) / 100.0)
-        return res
+                if len(f) >= 6:
+                    a, b = int(f[3]), int(f[4])
+                    if abs(b - a) + 1 >= 60:
+                        rows.append({"gene": f[1].split("|")[0], "ident": float(f[2]) / 100.0, "start": min(a, b) - 1, "end": max(a, b),
+                                     "bits": float(f[5])})
+        sites: list = []
+        for r in sorted(rows, key=lambda r: -r["bits"]):
+            if all(min(r["end"], q["end"]) - max(r["start"], q["start"]) < 0.3 * min(r["end"] - r["start"], q["end"] - q["start"]) for q in sites):
+                sites.append(r)
+        return sorted(sites, key=lambda r: r["start"])
+
+    def _pcg_entries(self, x, sites: list) -> list:
+        """[{gene, best, ident}]: one entry per annotated PCG interval of X (best = gene of the site(s) lying in it: None when no site, the
+        foreign gene name when a site names another gene; ident of the highest-bitscore same-named site) plus one per site outside all
+        annotated PCG intervals."""
+        p = self.p
+        used: set = set()
+        out = []
+        for h in _pcg_hits(x, p):
+            att = [i for i, s_ in enumerate(sites)
+                   if min(h.end, s_["end"]) - max(h.start, s_["start"]) >= 0.5 * (s_["end"] - s_["start"])]
+            used.update(att)
+            if not att:
+                out.append({"gene": h.gene, "best": None, "ident": None})
+                continue
+            other = [sites[i] for i in att if sites[i]["gene"] != h.gene]
+            if other:
+                o = max(other, key=lambda r: r["bits"])
+                out.append({"gene": h.gene, "best": o["gene"], "ident": o["ident"]})
+            else:
+                o = max((sites[i] for i in att), key=lambda r: r["bits"])
+                out.append({"gene": h.gene, "best": h.gene, "ident": o["ident"]})
+        out += [{"gene": s_["gene"], "best": s_["gene"], "ident": s_["ident"]} for i, s_ in enumerate(sites) if i not in used]
+        return out
 
     # evidence -----------------------------------------------------------------------------------
     def evidence(self, x, mains: list) -> dict:
         p = self.p
+        self.notes = []                                   # per X (R3 9.2 L1)
         wd = self.wd / f"fx_{x.id}"
         wd.mkdir(parents=True, exist_ok=True)
-        xs, mp = self._proteins(x, mains, wd)
-        pcg = self._blastp(xs, mp, wd) if len(xs) >= p.foreign_min_pcg else [{"gene": g, "best": None, "ident": None} for g, _ in xs]
         total = sum(len(m.best.seq) for m in mains)
         gc_m = sum(gc_percent(m.best.seq) * len(m.best.seq) for m in mains) / max(1, total)
         dmax = max((m.depth for m in mains), default=0.0)
         ratio = x.depth / dmax if (x.depth > 0 and dmax > 0) else None
-        in_frac = None
-        if p.taxon and len(xs) >= 2:
+        ev = {"f1_cov": self._nuc_cov(x, mains, wd), "pcg": [], "gc_x": gc_percent(x.best.seq), "gc_m": gc_m,
+              "depth_ratio": ratio, "in_frac": None}
+        if ev["f1_cov"] >= p.foreign_f1_max:              # F1 fails: no need for blastx / taxon vote (R3 9.2 L3)
+            ev["skipped"] = "F1"
+            ev["notes"] = list(self.notes)
+            return ev
+        sites = self._sites(x, self._main_proteins(mains), wd)
+        ev["pcg"] = self._pcg_entries(x, sites)
+        if p.taxon and len({e["best"] for e in ev["pcg"] if e.get("best")}) >= 2:
             from ..io.fastx import write_fasta
             write_fasta(wd / "xt.fa", [(x.id, x.best.seq)], width=0)
             v = taxon_vote(wd / "xt.fa", p.taxon, p, workdir=wd / "tax").get(x.id)
-            if v is not None and v.n_total > 0:
-                in_frac = v.n_in / v.n_total
-        return {"f1_cov": self._nuc_cov(x, mains, wd), "pcg": pcg, "gc_x": gc_percent(x.best.seq), "gc_m": gc_m,
-                "depth_ratio": ratio, "in_frac": in_frac, "notes": list(self.notes)}
+            ngene = _tax_genes(wd / "tax" / "tax.dmd", x.id)
+            if v is not None and v.n_total > 0 and ngene >= 2:           # F3c needs hits on >= 2 distinct genes of X (R3 9.2 M3')
+                ev["in_frac"] = v.n_in / v.n_total
+        ev["notes"] = list(self.notes)
+        return ev
 
     def contained(self, y, z) -> tuple:
         """(cover of Y, identity) of the alignments of Y to Z (asm20, primary, both strands; Z doubled when a ring);
@@ -228,7 +307,7 @@ def split_mains(circles: list, p: Params) -> tuple:
     return mains, [c for c in circles if c not in mains]
 
 
-def apply(d, p: Params, probe) -> None:
+def apply(d, p: Params, probe, has_reads: bool = True) -> None:
     """Mutates the Decision d (decide.decide, after the NUMT rule): foreign_mt exclusion, then relaxed redundancy (c3).
     Excluded replicons move to d.excluded with role foreign / redundant, verdict excluded and reason foreign_mt / redundant."""
     if probe is None or not p.foreign_extra or not d.mt_circles:
@@ -236,7 +315,7 @@ def apply(d, p: Params, probe) -> None:
     mains, extra_rings = split_mains(d.mt_circles, p)
     foreign: list = []
     for x in list(d.mt_partial) + extra_rings:
-        if x.best is None or not x.best.seq or len(_pcg_hits(x, p)) < p.foreign_min_pcg:
+        if x.best is None or not x.best.seq or len(_pcg_hits(x, p)) < 1:      # entry gate: >= 1 annotated PCG (draft annotation may miss genes, R3 9.2 H2)
             continue
         ok, detail = foreign_extra(probe.evidence(x, mains), p)
         x.foreign = detail
@@ -255,7 +334,7 @@ def apply(d, p: Params, probe) -> None:
             if rank[id(z)] >= rank[id(y)]:
                 break
             cov, ident = probe.contained(y, z)
-            if redundant_into(cov, ident, y.depth, z.depth, p):
+            if redundant_into(cov, ident, y.depth, z.depth, has_reads, p):
                 fate[id(y)] = (z, cov, ident)
                 break
     foreign_ids = {id(r) for r in foreign}

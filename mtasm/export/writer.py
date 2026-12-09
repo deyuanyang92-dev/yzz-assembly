@@ -158,7 +158,7 @@ def export_run(out, prefix: str, p: Params, res: dict, run_status: dict, rec: di
         from mtasm.core.foreign import evidence_text as _fx_text
         (out / "extras").mkdir()
         write_fasta(out / "extras" / "foreign_mt.fasta",
-                    [(f"{pre}_foreign_mt_{i} {r['id']} length={r['length']} depth={r['depth']} {_fx_text(r.get('foreign') or {})}", r["seq"])
+                    [(f"{pre}_foreign_mt_{i} {r['id']} length={r['length']} depth={r['depth']} polished=no {_fx_text(r.get('foreign') or {})}", r["seq"])
                      for i, r in enumerate(fx, 1)], width=80)
         outputs["extras"].append("extras/foreign_mt.fasta")
     gi = res.get("graph") or {"written": False, "reason": "absent (run predates GFA export)"}
