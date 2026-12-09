@@ -7,7 +7,7 @@ import numpy as np
 from mtasm.config import Params
 from mtasm.io.fastx import revcomp
 
-__all__ = ["distinct4_frac", "is_low_complexity", "overlap_identity", "_overlap_aln", "SelfOv", "inverted_terminal"]
+__all__ = ["distinct4_frac", "is_low_complexity", "overlap_identity", "_overlap_aln", "SelfOv", "inverted_terminal", "itr_extent"]
 
 
 def distinct4_frac(s: str) -> float:
@@ -100,3 +100,54 @@ def inverted_terminal(seq: str, p: Params) -> SelfOv | None:
     if ident < p.overlap_identity or is_low_complexity(seq[:ov], p):
         return None
     return SelfOv(L - ov, ov, ident, 0.0, False)
+
+
+# ---- unified ITR extent (PLAN_beat_himt_20261209 section 8.3) -----------------------------------------------------------------------
+# Lives here (layer-neutral) because sdbg/linear.py must use it and sdbg never imports core; mtasm.core.itr re-exports it.
+_RC_ITR = str.maketrans("ACGTNacgtn", "TGCANtgcan")
+
+
+def _rc_itr(s: str) -> str:
+    return s.translate(_RC_ITR)[::-1]
+
+
+def itr_extent(seq, max_len=3000, min_len=50, band=16, xdrop=30, mismatch=-3, gap=-3, min_identity=0.98):
+    """-> (len5, len3, identity): ITR length at the 5' end, at the 3' end (they differ by the net indel) and the identity of the
+    alignment (matches / columns); (0, 0, 0.0) when min(len5, len3) < min_len or identity < min_identity."""
+    s = seq.upper()
+    n = min(max_len, len(s) // 2)
+    a, b = s[:n], _rc_itr(s)[:n]
+    NEG = -10 ** 9
+    prev = {0: (0, 0, 0)}                       # j -> (score, matches, columns) of the previous row
+    for j in range(1, band + 1):
+        prev[j] = (gap * j, 0, j)
+    best = (0, 0, 0, 0, 0)                      # score, i, j, matches, columns
+    for i in range(1, n + 1):
+        cur, rowmax = {}, NEG
+        for j in range(max(0, i - band), min(n, i + band) + 1):
+            cands = []
+            if j > 0 and (j - 1) in prev:
+                sc, m, c = prev[j - 1]
+                hit = a[i - 1] == b[j - 1]
+                cands.append((sc + (1 if hit else mismatch), m + hit, c + 1))
+            if j in prev:
+                sc, m, c = prev[j]
+                cands.append((sc + gap, m, c + 1))
+            if (j - 1) in cur:
+                sc, m, c = cur[j - 1]
+                cands.append((sc + gap, m, c + 1))
+            if not cands:
+                continue
+            cur[j] = max(cands)
+            if cur[j][0] > rowmax:
+                rowmax = cur[j][0]
+            if cur[j][0] > best[0]:
+                best = (cur[j][0], i, j, cur[j][1], cur[j][2])
+        if rowmax < best[0] - xdrop:
+            break
+        prev = cur
+    _, i, j, m, c = best
+    ident = m / c if c else 0.0
+    if min(i, j) < min_len or ident < min_identity:
+        return (0, 0, 0.0)
+    return (i, j, round(ident, 4))

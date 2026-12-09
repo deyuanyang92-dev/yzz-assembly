@@ -18,7 +18,7 @@ from mtasm.model import CircEvidence
 from mtasm.io.fastx import read_fastx, revcomp, write_fasta
 from mtasm.io.paf import Paf, read_paf
 # moved to the layer-neutral mtasm.seqov (same objects, re-exported so old imports keep working)
-from mtasm.seqov import SelfOv, _overlap_aln, distinct4_frac, inverted_terminal, is_low_complexity, overlap_identity  # noqa: F401
+from mtasm.seqov import itr_extent, SelfOv, _overlap_aln, distinct4_frac, inverted_terminal, is_low_complexity, overlap_identity  # noqa: F401
 
 
 # ------------------------------------------------------------------------------------------------ self overlap
@@ -295,8 +295,7 @@ def linear_class(L: int, pafs: list | None, ev: CircEvidence, p: Params, seq: st
     seq given: an inverted terminal repeat (H4) is recorded in ev.inverted_terminal (bp) for diagnosis only; the reason and
     the sequence are unchanged (decide.py / writer key on the reason, an ITR must not demote a linear_molecule)."""
     if seq is not None:
-        it = inverted_terminal(seq, p)
-        ev.inverted_terminal = it.ov if it else 0
+        ev.inverted_terminal = itr_extent(seq)[0]       # unified ITR definition (PLAN_beat_himt 8.3), len5
     if pafs is None:
         return "linear_or_broken", None
     depth = aligned_depth(pafs, L)

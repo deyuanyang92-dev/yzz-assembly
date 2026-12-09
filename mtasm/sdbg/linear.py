@@ -9,14 +9,12 @@ A linear mt genome with inverted terminal repeats (ITR) folds back in the sDBG, 
      (unitig depth, then length), never revisiting a unitig (either strand);
   3. every unitig left over must be a short tip attached to the walk (extra length <= itr_max), so the component is one
      molecule with two end regions, not several molecules;
-  4. the spelled sequence must end in the reverse complement of its start (seqov.inverted_terminal, overlap range widened to
-     p.itr_max for this branch only).
+  4. the spelled sequence must end in the reverse complement of its start (seqov.itr_extent, the one ITR definition shared with
+     circ.linear_class and bench/accuracy.py: end-anchored banded gapped alignment, PLAN_beat_himt 8.3; range up to p.itr_max).
 Anything else returns None and the caller keeps the old behaviour (unresolved). Pure function of the component: no reads here;
 read support of the two ends is judged later by circ.linear_class (broken, not linear_molecule, when an end has no pile-up).
 """
 from __future__ import annotations
-
-import dataclasses
 
 from mtasm.config import Params
 from mtasm.io.fastx import revcomp
@@ -104,10 +102,10 @@ def solve_linear(comp, p: Params | None = None, why: list | None = None):
     seq = open_sequence(g, path)
     if not seq or len(seq) < p.cand_min_len:
         return no("short")
-    itr = seqov.inverted_terminal(seq, dataclasses.replace(p, overlap_max=max(p.overlap_max, p.itr_max)))
-    if itr is None:
+    len5, len3, itr_id = seqov.itr_extent(seq, max_len=p.itr_max, min_len=p.overlap_min)   # unified ITR definition (PLAN 8.3)
+    if not len5:
         return no("no_itr")
     tot = sum(len(g.uts[o >> 1].path) for o in path)
     depth = support(path) / tot if tot else 0.0
     return ThreadResult("linear", reason="linear_itr", ell=comp.ell, path=path, seq=seq, length=len(seq), base_depth=depth,
-                        visits={o >> 1: 1 for o in path}, comp=comp, warnings=[{"itr": itr.ov, "identity": itr.identity}])
+                        visits={o >> 1: 1 for o in path}, comp=comp, warnings=[{"itr": len5, "itr3": len3, "identity": itr_id}])

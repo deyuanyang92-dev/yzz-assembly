@@ -12,6 +12,7 @@ import simulate
 from mtasm.config import Params
 from mtasm.core import circ
 from mtasm.io.fastx import revcomp
+from mtasm.seqov import itr_extent
 from mtasm.sdbg.graph import assemble
 from mtasm.sdbg.linear import open_sequence, solve_linear
 from mtasm.sdbg.thread import thread_assembly
@@ -54,8 +55,8 @@ def test_linear_itr_is_solved(sim):
     assert len(lin) == 1, [(r.status, r.reason) for r in res]
     seq = lin[0].seq
     assert abs(len(seq) - len(sim["lin"])) <= 100
-    it = circ.inverted_terminal(seq, dataclasses.replace(p, overlap_max=p.itr_max))
-    assert it is not None and abs(it.ov - ITR_LEN) <= 100
+    l5, l3, idt = itr_extent(seq, max_len=p.itr_max)
+    assert l5 and abs(l5 - ITR_LEN) <= 100 and abs(l5 - l3) <= 5 and idt >= 0.98
     assert _kmer_recall(seq, sim["lin"]) >= 0.98     # truth 21-mers present in the solved sequence (either strand)
 
 
