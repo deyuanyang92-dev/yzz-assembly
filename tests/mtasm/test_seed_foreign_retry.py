@@ -129,5 +129,5 @@ def test_small_subset_falls_back_without_retry_on_subset(tmp_path, monkeypatch):
     assert [c[1] for c in calls] == [False, False]
 
 
-def test_default_off():
-    assert Params().seed_foreign_retry is False and Params().seed_retry_min_kc_per_bp == 2.5
+def test_default_on():
+    assert Params().seed_foreign_retry is True and Params().seed_retry_min_kc_per_bp == 2.5

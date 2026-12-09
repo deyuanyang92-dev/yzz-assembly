@@ -46,7 +46,7 @@ class Params:
     seed_min_kc_per_bp: float = 3.0
     weak_min_len: int = 500                 # weak seed (only when no strong bait at all): length / KC/l / any in-taxon hit
     weak_min_kc_per_bp: float = 1.0
-    seed_foreign_retry: bool = False        # R1-A: strong seeds all foreign -> try weak seeds (minus foreign-like unitigs) on the final round before foreign_only; False = old behaviour (default pending PLAN 8.1 scenario B)
+    seed_foreign_retry: bool = True         # R1-A: strong seeds all foreign -> try weak seeds (minus foreign-like unitigs) on the final round before foreign_only; False = old behaviour. Default on: PLAN 8.1 B rule met (spike 3x: only "on" recovers a 2 kb target partial)
     seed_retry_min_kc_per_bp: float = 2.5   # R1-A retry band: unitig KC/l >= this (= syncasm_c + 0.5; 0 = every weak unitig, the first T13 behaviour)
     seed_foreign_cand_cov: float = 0.5      # R1-A: weak unitig dropped when >= this fraction of it aligns (asm20) to a foreign unitig
     protein_seed_bases: int = 200_000_000   # --seed protein: fixed-seed subsample diamond-searched directly

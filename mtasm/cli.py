@@ -55,8 +55,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("-i", "--input", nargs="+", required=True)
     r.add_argument("--seed", choices=["syncasm", "protein"], default="syncasm")
     r.add_argument("--syncasm-fallback-gb", type=float, default=None, help="fallback syncasm (after a foreign_only / not_found subset verdict) sees at most this many Gb (default 1.5; 0 = no cap, whole sample)")
-    r.add_argument("--seed-foreign-retry", dest="seed_foreign_retry", action="store_true", default=False,
-                   help="when every strong seed is foreign (taxon vote), on the final sampling round still try weak seeds in the KC/l band that are not foreign-like before foreign_only (default off; --no-seed-foreign-retry = old behaviour)")
+    r.add_argument("--seed-foreign-retry", dest="seed_foreign_retry", action="store_true", default=True,
+                   help="when every strong seed is foreign (taxon vote), on the final sampling round still try weak seeds in the KC/l band that are not foreign-like before foreign_only (default on; --no-seed-foreign-retry = old behaviour)")
     r.add_argument("--seed-retry-min-kc", type=float, default=None, help="--seed-foreign-retry: minimum unitig KC/l (default 2.5 = syncasm -c + 0.5; 0 = every weak unitig)")
     r.add_argument("--no-seed-foreign-retry", dest="seed_foreign_retry", action="store_false", help=argparse.SUPPRESS)
     r.add_argument("--syncasm-gb", type=float, default=None, help="syncasm seed sees a fixed-seed hash subset of at most this many Gb (default 1; 0 = whole sample). foreign_only / 0 seeds fall back to the whole sample")
