@@ -71,6 +71,12 @@ def rank_key(m, p: Params):
 
 def close_by_reads(seq: str, reads, p: Params, workdir=None, min_reads: int | None = None):
     """Close a linear candidate using reads that leave its right end and re-enter its left half."""
+    # circ.map_reads creates a TemporaryDirectory *inside* workdir.  Unlike
+    # mkdtemp, TemporaryDirectory(dir=...) requires that parent to exist.
+    # Keep this public helper safe for callers that give it a fresh path.
+    if workdir is not None:
+        workdir = Path(workdir)
+        workdir.mkdir(parents=True, exist_ok=True)
     min_reads = p.span_min_reads if min_reads is None else min_reads
     L = len(seq)
     rl = circ._reads_list(reads)
@@ -105,6 +111,10 @@ def close_by_reads(seq: str, reads, p: Params, workdir=None, min_reads: int | No
 
 
 def _close(c: PathCand, reads, p: Params, wd: Path) -> PathCand:
+    # _close is normally handed a per-candidate directory (close_0, close_1,
+    # ...), so it cannot rely on arbitrate() having created the parent itself.
+    wd = Path(wd)
+    wd.mkdir(parents=True, exist_ok=True)
     if paths.e1_of(c):
         return c
     cut, method, _ = circ.circularize(c.seq, p)
@@ -149,6 +159,7 @@ def gather(sdbg_cands: list, rec_fq, seed_info, p: Params, wd) -> tuple[list, li
     """Collect enabled S/R/F sources; unavailable optional sources are reported, not fatal."""
     from mtasm import tools
     wd = Path(wd)
+    wd.mkdir(parents=True, exist_ok=True)
     enabled = _source_set(p)
     out, missing = [], []
     if "sdbg" in enabled:
@@ -188,6 +199,8 @@ def gather(sdbg_cands: list, rec_fq, seed_info, p: Params, wd) -> tuple[list, li
 def _genes(metrics: list[Metric], p: Params, wd: Path) -> None:
     if not metrics:
         return
+    wd = Path(wd)
+    wd.mkdir(parents=True, exist_ok=True)
     fa = wd / "arb.fa"
     write_fasta(fa, [(m.id, m.seq) for m in metrics], width=0)
     try:

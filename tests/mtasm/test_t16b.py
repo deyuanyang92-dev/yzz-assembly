@@ -80,6 +80,46 @@ def test_ta_repeat_has_no_tiny_self_shift():
     assert all(x.shift >= 100 for x in circ._self_overlaps("TA" * 300, Params()))
 
 
+def test_close_by_reads_creates_missing_workdir(tmp_path):
+    """Regression: TemporaryDirectory(dir=workdir) needs an existing parent."""
+    wd = tmp_path / "new" / "close_0"
+    seq = "ACGT" * 300
+    ring, info = arb.close_by_reads(seq, [("r0", seq[:600])], Params(), wd)
+    assert wd.is_dir()
+    assert ring is None
+    assert info["hang"] == 0
+
+
+def test_arbitration_small_data_uses_fresh_candidate_workdirs(tmp_path, monkeypatch):
+    """Exercise close + polish + mapping with real minimap2 on fresh directories."""
+    rng = random.Random(19)
+    seq = "".join(rng.choice("ACGT") for _ in range(1200))
+    seed = "".join(rng.choice("ACGT") for _ in range(1200))
+    reads = tmp_path / "reads.fa"
+    reads.write_text("".join(f">r{i}\n{seq[i * 100:i * 100 + 700]}\n" for i in range(5)))
+    bait = tmp_path / "bait.fa"
+    bait.write_text(f">bait\n{seed}\n")
+    cands = [PathCand(id="s0", seq=seq, length=len(seq), kind="linear", source="sdbg")]
+    p = Params(arb_sources="sdbg,seed", screen_min=1000, polish_rounds=1,
+               span_min_reads=2, gene_min_node_len=100_000)
+
+    # Gene annotation needs the external reference DB and is orthogonal to
+    # this filesystem/integration regression.  Mapping and polishing remain
+    # the real implementations and create their real temporary files.
+    def genes(metrics, _p, wd):
+        assert Path(wd).is_dir()
+        for m in metrics:
+            m.pcg = 1
+    monkeypatch.setattr(arb, "_genes", genes)
+
+    wd = tmp_path / "work" / "core"
+    ordered, table = arb.arbitrate(cands, reads, {"bait_fa": str(bait)}, p, wd)
+    assert len(ordered) == len(table) == 2
+    assert (wd / "close_0").is_dir() and (wd / "close_1").is_dir()
+    assert (wd / "eval_0").is_dir() and (wd / "eval_1").is_dir()
+    assert (wd / "arb.tsv").is_file()
+
+
 def _fq(path: Path, n=3):
     path.write_text("".join(f"@r{i}\nACGT\n+\nIIII\n" for i in range(n)))
 
