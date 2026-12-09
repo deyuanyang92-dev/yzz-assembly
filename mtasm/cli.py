@@ -107,8 +107,10 @@ def build_parser() -> argparse.ArgumentParser:
     q = sub.add_parser("qc", help="independent QC of candidate mt sequences from any tool (genes / taxon / structure; reads not yet)",
                        description="DESIGN_asmqc. Implemented: T (one diamond vs metasm.dmnd: genes, taxon vote, nearest accession), S (terminal overlap, "
                                    "concatemer / dimer, ITR), F (--ref, warnings only), verdict + run aggregation. Reads (R) are not implemented yet, so a clean "
-                                   "result is 'unverified' (exit 2). Output OUTDIR/qc/{qc.json,qc.tsv,qc_genes.tsv,suggest/}. Exit: 0 pass, 2 unverified, 3 suspect_*, 4 fail / no_output. "
-                                   "Without --taxon no foreign check is possible (status capped, warning taxon_unchecked).")
+                                   "result is 'unverified' (exit 2). Output OUTDIR/qc/{qc.json,qc.tsv,qc_genes.tsv,suggest/}. Exit: 0 pass, 2 unverified, 3 suspect_*, 4 fail / no_output, "
+                                   "taken from the best run (--exit-by best, default) or the worst (--exit-by worst); qc.json has both (status_best / status_worst). "
+                                   "Without --taxon no foreign check is possible (status capped, warning taxon_unchecked). A --taxon with fewer than 5 library "
+                                   "accessions is climbed to its first ancestor that has 5 (qc.json taxon.used / normalised_from). Library problems: mtasm dbcheck.")
     q.add_argument("--fasta", action="append", required=True, help="candidate FASTA (repeatable; pair each with --label)")
     q.add_argument("--label", action="append", default=None, help="label of the preceding --fasta (default: file stem; labels must match the --fasta count)")
     q.add_argument("--reads", nargs="*", default=None, help="accepted, not used yet (read evidence not implemented)")
@@ -118,6 +120,21 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--db", default=None, help="directory with metasm.dmnd (+ metasm.faa); default $MTASM_DB / Params.db_dir")
     q.add_argument("-o", "--outdir", required=True)
     q.add_argument("-t", "--threads", type=int, default=4)
+    q.add_argument("--exit-by", choices=["best", "worst"], default="best",
+                   help="top-level status / exit code from the best run (default; one empty tool does not make the comparison no_output) or the worst")
+
+    dc = sub.add_parser("dbcheck", help="library health check: protein records that look fused (part explained only by another gene)",
+                        description="Each record of FASTA (acc|gene|gencode|lineage headers) is searched with diamond blastp against one sub-library per "
+                                    "gene. Flagged: >= --min-extra-aa residues and >= --min-extra-frac of the record covered only by other-gene hits "
+                                    "(e.g. NC_062036.1|cox1 = cox1+cox2). Writes a TSV; with --write-clean also a FASTA without the flagged records "
+                                    "(rebuild the .dmnd yourself: diamond makedb --in CLEAN.faa -d NAME). Never edits the input.")
+    dc.add_argument("faa")
+    dc.add_argument("-o", "--out", required=True, help="report TSV")
+    dc.add_argument("--write-clean", default=None, help="write FASTA without the flagged records here")
+    dc.add_argument("--workdir", default=None)
+    dc.add_argument("--min-extra-aa", type=int, default=50)
+    dc.add_argument("--min-extra-frac", type=float, default=0.15)
+    dc.add_argument("-t", "--threads", type=int, default=4)
 
     d = sub.add_parser("doctor", help="list external programs and versions")
     d.add_argument("--json", action="store_true")
@@ -278,12 +295,38 @@ def cmd_qc(args) -> int:
         return _err("diamond not found")
     try:
         doc, rc = qcrun.run_qc(list(zip(args.fasta, labels)), args.outdir, taxon=args.taxon, gencode=args.gencode, db=str(db),
-                               threads=args.threads, ref=args.ref, p=p)
+                               threads=args.threads, ref=args.ref, p=p, exit_by=args.exit_by)
     except tools.ToolError as e:
         return _err(str(e))
     for label, r in doc["runs"].items():
         print(f"{label}\t{r['status']}\t{','.join(x['code'] for x in r['reasons']) or '-'}\trecommended={','.join(r['recommended']) or '-'}")
+    print(f"#status\t{doc['status']}\tbest={doc['status_best']}\tworst={doc['status_worst']}\texit_by={doc['exit_by']}")
+    for h in doc["hints"]:
+        print(f"#hint\t{h['code']}\t{h['value']}")
+    if doc["taxon"]["normalised_from"]:
+        print(f"mtasm qc: --taxon {doc['taxon']['normalised_from']} has < {doc['taxon']['min_acc']} library accessions; voted with {doc['taxon']['used']}",
+              file=sys.stderr)
     return rc
+
+
+def cmd_dbcheck(args) -> int:
+    from .qc import dbcheck
+    if not os.path.isfile(args.faa):
+        return _err(f"not found: {args.faa}")
+    if tools.find("diamond") is None:
+        return _err("diamond not found")
+    try:
+        fl = dbcheck.check_faa(args.faa, args.workdir, args.threads, min_extra_aa=args.min_extra_aa, min_extra_frac=args.min_extra_frac)
+    except tools.ToolError as e:
+        return _err(str(e))
+    dbcheck.write_report(fl, args.out)
+    for d in fl:
+        print(f"{d['record']}\textra={d['extra_aa']}aa ({d['extra_frac']})\tother={d['other_genes']}")
+    if args.write_clean:
+        n = dbcheck.write_clean(args.faa, args.write_clean, {d["record"] for d in fl})
+        print(f"mtasm dbcheck: {n} record(s) removed -> {args.write_clean}", file=sys.stderr)
+    print(f"mtasm dbcheck: {len(fl)} suspect record(s); report {args.out}", file=sys.stderr)
+    return 1 if fl else 0
 
 
 def main(argv=None) -> int:
@@ -299,6 +342,8 @@ def main(argv=None) -> int:
         return cmd_circ(args)
     if args.cmd == "qc":
         return cmd_qc(args)
+    if args.cmd == "dbcheck":
+        return cmd_dbcheck(args)
     if args.cmd == "table":
         from .table import table
         return table(args.rundirs, args.fields.split(",") if args.fields else None, args.header, args.strict)

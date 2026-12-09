@@ -46,19 +46,25 @@ class SeqEv:
     ref: dict | None = None
     depth: float | None = None          # median depth; None = no read evidence (R not implemented yet)
     redundant_of_main: bool = False     # set by the caller (needs an alignment against mt_main)
+    main_identity: float | None = None  # identity of the alignment to the main candidate (set with redundant_of_main)
     cls: str = ""
     status: str = ""
     reasons: list = field(default_factory=list)
 
 
+def main_key(e: SeqEv) -> tuple:
+    """Ordering of mt candidates; the largest is mt_main (shared by classify and run._redundant_flags, REVIEW_asmqc12 LOW-1)."""
+    return (e.genes.pcg_frac, e.depth or 0.0, e.length)
+
+
 def class_of(e: SeqEv, p: Params, qp: QcParams) -> str:
-    """Pre-class without the main-relative ones: foreign | non_mt | numt_like | mt_candidate."""
+    """Pre-class without the main-relative ones: non_mt | numt_like | foreign | mt_candidate. The NUMT checks come before the foreign
+    check (REVIEW_asmqc12 MED-2/4): a few scattered, low-identity hits are a NUMT-like fragment whatever lineage they vote for.
+    numt_min_pcg counts first-round PCGs only (masked-round rescues cannot lift a fragment to a candidate)."""
     g = e.genes
     if g is None or not g.pcg:
         return "non_mt"
-    if g.foreign:
-        return "foreign"
-    if len(g.pcg) < qp.numt_min_pcg:
+    if len(g.pcg) - len(getattr(g, "rescued", []) or []) < qp.numt_min_pcg:
         # scattered hits: poor identity = NUMT-like; also any <3-gene hit set (cannot be a main mt)
         return "numt_like"
     if g.median_pident is not None and g.median_pident < qp.numt_pident and g.pcg_frac < qp.pcg_incomplete:
@@ -66,6 +72,8 @@ def class_of(e: SeqEv, p: Params, qp: QcParams) -> str:
     # depth ratio needs reads (not implemented yet): None = unknown, which never marks a NUMT under the strict rule
     if numt_like(g.gene_cov_frac, g.flank, None, p, length=e.length):
         return "numt_like"
+    if g.foreign:
+        return "foreign"
     return "mt_candidate"
 
 
@@ -78,7 +86,7 @@ def classify(evs: list, p: Params, qp: QcParams) -> None:
             cand.append(e)
     if not cand:
         return
-    main = max(cand, key=lambda e: (e.genes.pcg_frac, e.depth or 0.0, e.length))
+    main = max(cand, key=main_key)
     main.cls = "mt_main"
     mg = set(main.genes.pcg)
     for e in cand:
@@ -91,8 +99,11 @@ def classify(evs: list, p: Params, qp: QcParams) -> None:
             if e.depth is not None and main.depth:
                 ok = qp.extra_depth_lo <= e.depth / main.depth <= qp.extra_depth_hi
             e.cls = "mt_extra" if ok else "numt_like"
+        elif e.genes.pcg_frac < qp.pcg_incomplete:
+            e.cls = "numt_like"          # partial, divergent copy of mt_main genes
         else:
-            e.cls = "redundant"          # shares PCGs with mt_main but is not an >= 95 % copy: kept out of 'recommended' (DESIGN gap, see report)
+            e.cls = "mt_conflict"        # shares PCGs with mt_main, is itself a fairly complete mt, but is not an >= 95 % copy
+                                         # (REVIEW_asmqc12 MED-3: a second, different mt; was silently 'redundant')
 
 
 def judge_sequence(e: SeqEv, p: Params, qp: QcParams, taxon: str | None, reads_checked: bool = False) -> None:
@@ -115,10 +126,16 @@ def judge_sequence(e: SeqEv, p: Params, qp: QcParams, taxon: str | None, reads_c
                                                          "trimmed_length": s.trimmed_length},
                                 f">={qp.overlap_min}bp id>={qp.overlap_id}", "misassembly"))
     if e.cls in ("mt_main", "mt_extra"):
-        if g.pcg_frac < qp.pcg_incomplete:
-            R.append(Reason("pcg_missing", n, round(g.pcg_frac, 3), f"pcg_frac<{qp.pcg_incomplete}", "incomplete"))
+        # MED-5 option (a): >= pcg_missing_core expected PCGs missing, not counting the short, often-unannotated ATP8 / ND4L, is
+        # incomplete even when pcg_frac >= pcg_incomplete (7/13 with COX2/COX3/ATP6/ND2/ND6 gone is not a complete mt)
+        missing = list(getattr(g, "missing", []) or [])
+        core = [x for x in missing if x not in qp.pcg_missing_ignore]
+        val = {"pcg_frac": round(g.pcg_frac, 3), "missing": missing}
+        if g.pcg_frac < qp.pcg_incomplete or len(core) >= qp.pcg_missing_core:
+            R.append(Reason("pcg_missing", n, val, f"pcg_frac<{qp.pcg_incomplete} or >={qp.pcg_missing_core} PCGs missing "
+                                                   f"(ignoring {','.join(qp.pcg_missing_ignore)})", "incomplete"))
         elif g.pcg_frac < qp.pcg_warn:
-            R.append(Reason("genes_missing", n, round(g.pcg_frac, 3), f"pcg_frac<{qp.pcg_warn}", "warning"))
+            R.append(Reason("genes_missing", n, val, f"pcg_frac<{qp.pcg_warn}", "warning"))
         if g.frame_warn:
             R.append(Reason("frameshift_or_stop", n, g.frame_warn, "diamond stop / frameshift (warning only without reads)", "warning"))
         if g.dup:
@@ -184,7 +201,13 @@ def judge_run(evs: list, p: Params, qp: QcParams, taxon: str | None, reads_check
         reasons.extend(e.reasons)
     others = [e for e in evs if e.cls in ("redundant", "numt_like", "non_mt")]
     foreign = [e for e in evs if e.cls == "foreign"]
+    conflict = [e for e in evs if e.cls == "mt_conflict"]
     extra = {}
+    if conflict:
+        reasons.append(Reason("conflicting_mt_candidate", None,
+                              [{"seq": e.name, "pcg": len(e.genes.pcg), "identity_to_main": e.main_identity, "best_group": e.genes.best_group,
+                                "in_frac": e.genes.in_frac} for e in conflict],
+                              f"shares PCGs with {mains[0].name} but is not a >={qp.redundant_id} copy", "warning"))
     if others:
         bp = sum(e.length for e in others)
         extra = {"n": len(others), "bp": bp, "classes": {e.name: e.cls for e in others}}
@@ -193,7 +216,7 @@ def judge_run(evs: list, p: Params, qp: QcParams, taxon: str | None, reads_check
             reasons.append(Reason("extra_sequences_dominant", None, bp, f">{qp.extra_dominant}x mt_main length", "warning"))
     if foreign:
         reasons.append(Reason("foreign_sequences", None, [e.name for e in foreign], "mt_main present but other sequences are foreign", "warning"))
-    if (others or foreign) and RANK[status] > RANK["pass_with_warnings"]:
+    if (others or foreign or conflict) and RANK[status] > RANK["pass_with_warnings"]:
         status = "pass_with_warnings"
     return {"status": status, "reasons": reasons, "recommended": [e.name for e in graded],
             "classes": {e.name: e.cls for e in evs}, "extra": extra}
