@@ -306,6 +306,18 @@ def _core(run: Run, reads: str, assembler: str, comps_cache: dict, outjson: Path
     atomic_write(outjson, json.dumps(res))
 
 
+def _qc(run: Run, res: dict, reads, qc: bool):
+    """qc stage after export (DESIGN_asmqc 6.3; --no-qc skips it). Never changes status / exit code."""
+    if not qc:
+        run.status["qc_status"] = "skipped"
+        run.status["evidence"]["qc"] = {"status": "skipped", "note": "--no-qc"}
+        return
+    from mtasm.export import qchook
+    with prof.seg("qc"):
+        qchook.run(run.out, run.prefix, run.p, res, run.status, reads=reads, resume=run.resume, ignore_code=run.ignore_code,
+                   fallback=getattr(run, "inputs", None))
+
+
 def _export(run: Run, res: dict, rec: dict | None, mode: str):
     from mtasm.export import writer
     t, c = time.time(), _cpu()
@@ -401,7 +413,7 @@ def mitom_required(annotate: str) -> str | None:
 
 
 def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=False, keep: int = 1, prefix=None, assembler="sdbg", seed_mode="syncasm",
-              annotate="auto", profile=False, resume_ignore_code=False) -> int:
+              annotate="auto", profile=False, resume_ignore_code=False, qc=True) -> int:
     p = p if p is not None else Params()
     if assembler == "flye":
         from mtasm.asm import flye as fl
@@ -539,6 +551,7 @@ def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=F
         # ---- export
         run.status["annotate"] = annotate
         _export(run, res, rec, annotate)
+        _qc(run, res, reads, qc)                    # reads = the pipeline's own random sample (work/sample), DESIGN_asmqc 3.1
         if profile:
             run.status["profile"] = prof.RECORDS
             atomic_write(run.out / "profile.md", prof.table() + "\n")
@@ -687,7 +700,7 @@ def _combine_reads(paths: list, out) -> str:
 
 
 def run_contigs(inp, outdir, p: Params | None = None, reads=None, resume=False, keep_work=False, keep: int = 1, prefix=None, annotate="auto",
-                profile=False, resume_ignore_code=False) -> int:
+                profile=False, resume_ignore_code=False, qc=True) -> int:
     """mtasm contigs -i <gfa|fasta> [--reads ...] -o OUT (function B, DESIGN_GFA §3.6). Without reads graph rings are not
     read-verified (evidence circ_evidence=graph_only) and repeats are never guessed (unresolved_part, repeat_conflict)."""
     p = p if p is not None else Params()
@@ -738,6 +751,7 @@ def run_contigs(inp, outdir, p: Params | None = None, reads=None, resume=False, 
             ev["length_warnings"] = res["length_warnings"]
         run.status["annotate"] = annotate
         _export(run, res, None, annotate)
+        _qc(run, res, rd, qc)                       # no --reads: R unchecked, qc status capped at unverified
         if profile:
             run.status["profile"] = prof.RECORDS
             atomic_write(run.out / "profile.md", prof.table() + "\n")

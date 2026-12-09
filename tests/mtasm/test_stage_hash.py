@@ -33,6 +33,8 @@ MODULE_STAGES = {
     "contigs/graphout.py": ("core",), "pipeline.py": ("core",),
     "export/writer.py": (UNSTAGED,), "export/annot.py": (UNSTAGED,), "export/mitofinder.py": (UNSTAGED,),
     "export/status.py": (UNSTAGED,), "qc/geneqc.py": (UNSTAGED,), "qc/structqc.py": (UNSTAGED,),   # qc is not a cached stage
+    # qc keeps its own sub-stage cache (qc/run.py: key = all of p.as_dict() but threads / taxon), outside the pipeline stage hashes
+    "qc/readqc.py": (UNSTAGED,), "qc/run.py": (UNSTAGED,), "qc/verdict.py": (UNSTAGED,), "export/qchook.py": (UNSTAGED,),
     "cli.py": (UNSTAGED,), "table.py": (UNSTAGED,), "tools.py": (UNSTAGED,),
 }
 FUNC_STAGES = {("pipeline.py", "check"): ("recruit",), ("pipeline.py", "over_budget"): (UNSTAGED,)}

@@ -5,7 +5,7 @@ import pytest
 
 from mtasm.config import Params, preset
 from mtasm.core import decide, polish
-from mtasm.qc import geneqc, inputs, refcmp, structqc, verdict
+from mtasm.qc import geneqc, inputs, readqc, refcmp, structqc, verdict
 from mtasm.qc.params import QcParams
 
 PCGS = ["ATP6", "ATP8", "COX1", "COX2", "COX3", "CYTB", "ND1", "ND2", "ND3", "ND4", "ND4L", "ND5", "ND6"]
@@ -30,6 +30,15 @@ def ev(name, length, hs, taxon, declared="circular", seq=None):
     g = geneqc.analyze(hs, length, taxon, P, QP, None)
     s = structqc.analyze(seq if seq is not None else rnd(length, 7), P, QP)
     return verdict.SeqEv("t", name, length, declared, g, s)
+
+
+def clean(*evs, depth=30.0):
+    """Steps 3-4: reads_checked=True means every graded sequence carries a ReadEv; a clean one (deep, junction spanned)."""
+    for e in evs:
+        e.reads = readqc.ReadEv(topology_declared=e.declared, band="normal", depth_median=depth, depth_min=int(depth) // 2,
+                                span_reads=10, topology_reads="circular")
+        e.depth = depth
+    return evs[0]
 
 
 MOLL = ["Metazoa", "Mollusca", "Gastropoda"]
@@ -101,20 +110,22 @@ def test_taxon_unchecked_and_pass_cap():
 def test_frameshift_warning_only():
     hs = hits("a", PCGS, MOLL)
     hs[2].stops = 1
-    e = ev("a", 15000, hs, "Mollusca")
+    e = clean(ev("a", 15000, hs, "Mollusca"))
     r = verdict.judge_run([e], P, QP, "Mollusca", reads_checked=True)
     assert r["status"] == "pass_with_warnings"
     assert "frameshift_or_stop" in {x.code for x in r["reasons"]}
 
 
 def test_pcg_missing_incomplete():
-    e = ev("a", 15000, hits("a", PCGS[:5], MOLL), "Mollusca")
+    e = clean(ev("a", 15000, hits("a", PCGS[:5], MOLL), "Mollusca"))
     r = verdict.judge_run([e], P, QP, "Mollusca", reads_checked=True)
     assert r["status"] == "suspect_incomplete"
 
 
 def test_pass_with_reads_flag():
     e = ev("a", 15000, hits("a", PCGS, MOLL), "Mollusca")
+    assert verdict.judge_run([e], P, QP, "Mollusca", reads_checked=True)["status"] == "unverified"     # flag without a ReadEv: unchecked
+    clean(e)
     assert verdict.judge_run([e], P, QP, "Mollusca", reads_checked=True)["status"] == "pass"
 
 
@@ -123,6 +134,8 @@ def test_extra_numt_like_dominant():
     main = ev("m", 15000, hits("m", PCGS, MOLL), "Mollusca")
     n1 = ev("n1", 60000, hits("n1", PCGS[:3], MOLL, pident=70.0), "Mollusca")
     n2 = ev("n2", 60000, hits("n2", PCGS[:3], MOLL, pident=70.0), "Mollusca")
+    clean(main)
+    clean(n1, n2, depth=1.0)                                      # NUMT depth ratio needs read depth (strict numt_like)
     r = verdict.judge_run([main, n1, n2], P, QP, "Mollusca", reads_checked=True)
     codes = {x.code for x in r["reasons"]}
     assert "extra_sequences" in codes and "extra_sequences_dominant" in codes
@@ -147,6 +160,7 @@ def test_verdict_priority_lists_both():
 def test_ref_never_gates():
     e = ev("a", 15000, hits("a", PCGS, MOLL), "Mollusca")
     e.ref = {"ref_cov": 0.3, "cand_cov": 0.3, "nt_identity": 0.5, "len_delta": -9000, "max_unaligned": 8000}
+    clean(e)
     r = verdict.judge_run([e], P, QP, "Mollusca", reads_checked=True)
     assert r["status"] in ("pass", "pass_with_warnings")
 

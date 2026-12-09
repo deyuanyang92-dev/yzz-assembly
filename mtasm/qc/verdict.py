@@ -1,6 +1,7 @@
-"""Verdict skeleton: pure functions evidence -> (status, reasons) (DESIGN_asmqc 1.3, 5.1, 5.3). No tools, no I/O; thresholds are QcParams.
-Implemented: sequence classes, T / S reasons, run aggregation, ref warnings (never gating). Not yet: R reasons (read evidence), the
-'fail' rule for >= 2 simultaneous fatal problems, resume."""
+"""Verdict: pure functions evidence -> (status, reasons) (DESIGN_asmqc 1.3, 5.1, 5.3). No tools, no I/O; thresholds are QcParams.
+Sequence classes, T / S / R reasons, ref warnings (never gating), run aggregation.
+fail rule (DESIGN 5.3 "主 mt 有 >= 2 类致命问题同时成立"): fatal reasons (foreign / misassembly / incomplete) on mt_main from >= 2 different
+evidence classes (T genes/taxon, S structure, R reads; CODE_CLASS). Several R reasons alone stay suspect_* (DESIGN 7.1 Asterina HiMT)."""
 from __future__ import annotations
 from dataclasses import dataclass, field
 
@@ -14,7 +15,13 @@ RANK = {s: i for i, s in enumerate(ORDER)}
 EXIT = {"pass": 0, "pass_with_warnings": 0, "unverified": 2, "suspect_incomplete": 3, "suspect_misassembly": 3, "suspect_foreign": 3,
         "fail": 4, "no_output": 4}
 SEV_STATUS = {"foreign": "suspect_foreign", "misassembly": "suspect_misassembly", "incomplete": "suspect_incomplete",
-              "unverified": "unverified", "warning": "pass_with_warnings"}
+              "unverified": "unverified", "warning": "pass_with_warnings", "fatal": "fail"}
+FATAL = ("foreign", "misassembly", "incomplete")
+# evidence class of each gating reason code (fail rule)
+CODE_CLASS = {"foreign": "T", "pcg_missing": "T",
+              "concatemer": "S", "overlap_untrimmed": "S",
+              "zero_cov_gap": "R", "junction_conflict": "R", "circular_unsupported": "R", "indel_cluster": "R", "breakpoint": "R",
+              "uncrossed_join": "R", "consensus_frameshift": "R", "linear_broken": "R"}
 
 
 def worst(statuses) -> str:
@@ -44,7 +51,8 @@ class SeqEv:
     genes: object
     struct: object
     ref: dict | None = None
-    depth: float | None = None          # median depth; None = no read evidence (R not implemented yet)
+    depth: float | None = None          # median depth; None = no read evidence
+    reads: object = None                # readqc.ReadEv (None = not mapped)
     redundant_of_main: bool = False     # set by the caller (needs an alignment against mt_main)
     main_identity: float | None = None  # identity of the alignment to the main candidate (set with redundant_of_main)
     cls: str = ""
@@ -53,8 +61,10 @@ class SeqEv:
 
 
 def main_key(e: SeqEv) -> tuple:
-    """Ordering of mt candidates; the largest is mt_main (shared by classify and run._redundant_flags, REVIEW_asmqc12 LOW-1)."""
-    return (e.genes.pcg_frac, e.depth or 0.0, e.length)
+    """Ordering of mt candidates; the largest is mt_main (shared by classify and run._redundant_flags, REVIEW_asmqc12 LOW-1).
+    Depth is not part of the key: the reads are mapped by the classes found before reading them, so mt_main must not change once depth is
+    known (near-identical copies split reads at random)."""
+    return (e.genes.pcg_frac, e.length)
 
 
 def class_of(e: SeqEv, p: Params, qp: QcParams) -> str:
@@ -69,7 +79,7 @@ def class_of(e: SeqEv, p: Params, qp: QcParams) -> str:
         return "numt_like"
     if g.median_pident is not None and g.median_pident < qp.numt_pident and g.pcg_frac < qp.pcg_incomplete:
         return "numt_like"
-    # depth ratio needs reads (not implemented yet): None = unknown, which never marks a NUMT under the strict rule
+    # depth ratio is applied in classify (needs mt_main's depth); None = unknown, which never marks a NUMT under the strict rule
     if numt_like(g.gene_cov_frac, g.flank, None, p, length=e.length):
         return "numt_like"
     if g.foreign:
@@ -92,7 +102,10 @@ def classify(evs: list, p: Params, qp: QcParams) -> None:
     for e in cand:
         if e is main:
             continue
-        if e.redundant_of_main:
+        g = e.genes
+        if e.depth is not None and main.depth and numt_like(g.gene_cov_frac, g.flank, e.depth / main.depth, p, length=e.length):
+            e.cls = "numt_like"          # strict NUMT rule with the read depth ratio (DESIGN 5.1)
+        elif e.redundant_of_main:
             e.cls = "redundant"
         elif not (set(e.genes.pcg) & mg):
             ok = True
@@ -151,14 +164,82 @@ def judge_sequence(e: SeqEv, p: Params, qp: QcParams, taxon: str | None, reads_c
         if e.cls == "mt_main" and not (qp.len_min <= e.length <= qp.len_max):
             R.append(Reason("length_atypical", n, e.length, f"[{qp.len_min},{qp.len_max}]", "warning"))
         if not reads_checked:
-            R.append(Reason("read_qc_unchecked", n, None, "read evidence not available (no reads or readqc not implemented)", "unverified"))
+            R.append(Reason("read_qc_unchecked", n, None, "no --reads: read evidence not checked", "unverified"))
+        else:
+            R.extend(read_reasons(e, p, qp))
         if e.ref:
             R.extend(ref_warnings(e, qp))
+    if e.cls == "mt_main":
+        cl = sorted({CODE_CLASS.get(r.code, "?") for r in R if r.severity in FATAL})
+        if len(cl) >= 2:
+            R.append(Reason("multiple_fatal", n, {"classes": cl, "codes": [r.code for r in R if r.severity in FATAL]},
+                            "fatal reasons from >=2 evidence classes (T/S/R)", "fatal"))
     sev = [r.severity for r in R]
     if e.cls in ("mt_main", "mt_extra", "foreign"):
         e.status = worst([SEV_STATUS[x] for x in sev] + ["pass"])
     else:
         e.status = "-"
+
+
+def read_reasons(e: SeqEv, p: Params, qp: QcParams) -> list:
+    """R reasons from e.reads (readqc.ReadEv) for a graded sequence (DESIGN 3, 5.1)."""
+    r, n, out = e.reads, e.name, []
+    if r is None or r.band == "none":
+        dep = None if r is None else r.depth_median
+        return [Reason("unchecked_low_depth", n, dep, f"median depth<{qp.qc_min_depth}: read checks skipped", "unverified")]
+    med = r.depth_median
+    if r.zero_gaps:
+        out.append(Reason("zero_cov_gap", n, r.zero_gaps[:10], f">={qp.zero_gap_min}bp with 0 reads (median>={qp.zero_gap_med})", "incomplete"))
+    if r.low_cov:
+        out.append(Reason("low_cov_region", n, r.low_cov[:10], f"<{qp.low_cov_frac}x median over >={qp.low_cov_len}bp", "warning"))
+    if r.high_cov:
+        out.append(Reason("high_cov_region", n, r.high_cov[:10], f">{qp.high_cov_frac}x median over >={qp.high_cov_len}bp", "warning"))
+    if r.divergence is not None and r.divergence > qp.divergence_warn:
+        out.append(Reason("high_read_divergence", n, r.divergence, f"median read divergence>{qp.divergence_warn}", "warning"))
+    jv = {"span": r.span_reads, "clipped": r.clipped}
+    if e.declared == "circular":
+        if r.clip_conflict:
+            out.append(Reason("junction_conflict", n, jv, f"clipped>={p.span_min_reads} and clipped/(clipped+span)>={p.clip_conflict_frac}",
+                              "misassembly"))
+        elif r.span_reads < p.span_min_reads and med >= qp.junction_med:
+            out.append(Reason("circular_unsupported", n, jv, f"declared circular, <{p.span_min_reads} spanning reads (median>={qp.junction_med})",
+                              "incomplete"))
+    else:
+        t = r.topology_reads
+        lin = dict(r.linear or {})
+        if t == "circular":
+            if e.declared == "linear":
+                out.append(Reason("circular_by_reads", n, jv, f"declared linear, >={p.span_min_reads} reads run through its ends", "warning"))
+        elif t == "linear_molecule":
+            itr = getattr(e.struct, "itr", None) if e.struct is not None else None
+            if itr:
+                out.append(Reason("linear_topology", n, {"itr": itr, **jv}, "read ends pile up at both ends, inverted terminal repeat", "warning"))
+            else:
+                out.append(Reason("linear_no_itr", n, jv, "read ends pile up at both ends, no inverted terminal repeat", "warning"))
+        elif t == "linear_broken":
+            out.append(Reason("linear_broken", n, {k: lin.get(k) for k in ("left", "right", "broken_ends")},
+                              f"reads run >={qp.linear_overhang}bp past an end: >=max({qp.linear_cross},{qp.linear_cross_frac}x reads there)",
+                              "incomplete"))
+        else:
+            code = "linear_end_unresolved" if e.declared == "linear" else "topology_unresolved"
+            out.append(Reason(code, n, {k: lin.get(k) for k in ("left", "right")},
+                              "neither spanning reads nor end pile-ups at both ends", "unverified"))
+    for c in r.indel_clusters:
+        if c["call"] == "misassembly":
+            out.append(Reason("indel_cluster", n, {**c, "corrected_length": r.corrected_length},
+                              f">={qp.indel_min}bp indel, support>=max({qp.indel_support},frac x cover), cover>={qp.indel_cover}", "misassembly"))
+        else:
+            out.append(Reason("repeat_length_variable", n, c, "tandem-repeat indel with reference-allele reads too", "warning"))
+    for b in r.breakpoints:
+        out.append(Reason("breakpoint", n, b, f"clips>={qp.bp_clip}bp, support>=max({qp.bp_support},frac x cover)", "misassembly"))
+    for u in r.uncrossed:
+        out.append(Reason("uncrossed_join", n, u, f"no read crosses pos +-{qp.cross_flank}bp (depth>0, median>={qp.junction_med})", "misassembly"))
+    if r.frame_edits:
+        out.append(Reason("consensus_frameshift", n, r.frame_edits[:10], "read consensus changes the frame inside a PCG", "misassembly"))
+    if r.edit_density > qp.edit_density:
+        out.append(Reason("consensus_errors", n, {"edits": r.edits, "per_kb": r.edit_density}, f">{qp.edit_density} consensus edits per kb",
+                          "warning"))
+    return out
 
 
 def ref_warnings(e: SeqEv, qp: QcParams, same=0.98, order_only=0.85) -> list:
@@ -180,7 +261,7 @@ def judge_run(evs: list, p: Params, qp: QcParams, taxon: str | None, reads_check
     total = sum(e.length for e in evs)
     if not evs or total < qp.min_total_bp:
         return {"status": "no_output", "reasons": [Reason("no_output", None, total, f"no sequence or total<{qp.min_total_bp}bp", "fatal")],
-                "recommended": [], "classes": {}, "extra": {}}
+                "recommended": [], "classes": {}, "extra": {}, "summary": {}}
     classify(evs, p, qp)
     for e in evs:
         e.reasons = []
@@ -195,10 +276,11 @@ def judge_run(evs: list, p: Params, qp: QcParams, taxon: str | None, reads_check
             reasons.append(Reason("no_mt_sequence", None, {e.name: e.cls for e in evs}, "no sequence with >=3 PCG hits", "fatal"))
         for e in foreign:
             reasons.extend(e.reasons)
-        return {"status": status, "reasons": reasons, "recommended": [], "classes": {e.name: e.cls for e in evs}, "extra": {}}
+        return {"status": status, "reasons": reasons, "recommended": [], "classes": {e.name: e.cls for e in evs}, "extra": {}, "summary": {}}
     status = worst([e.status for e in graded])
     for e in graded:
         reasons.extend(e.reasons)
+    m = mains[0]
     others = [e for e in evs if e.cls in ("redundant", "numt_like", "non_mt")]
     foreign = [e for e in evs if e.cls == "foreign"]
     conflict = [e for e in evs if e.cls == "mt_conflict"]
@@ -218,5 +300,8 @@ def judge_run(evs: list, p: Params, qp: QcParams, taxon: str | None, reads_check
         reasons.append(Reason("foreign_sequences", None, [e.name for e in foreign], "mt_main present but other sequences are foreign", "warning"))
     if (others or foreign or conflict) and RANK[status] > RANK["pass_with_warnings"]:
         status = "pass_with_warnings"
+    summary = {"main": m.name, "main_length": m.length, "main_status": m.status, "main_depth": m.depth,
+               "corrected_length": getattr(m.reads, "corrected_length", None),
+               "n_seq": len(evs), "n_by_class": {c: sum(1 for e in evs if e.cls == c) for c in sorted({e.cls for e in evs})}}
     return {"status": status, "reasons": reasons, "recommended": [e.name for e in graded],
-            "classes": {e.name: e.cls for e in evs}, "extra": extra}
+            "classes": {e.name: e.cls for e in evs}, "extra": extra, "summary": summary}

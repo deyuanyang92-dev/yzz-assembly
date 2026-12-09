@@ -32,6 +32,9 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--annotate", choices=["auto", "mitom", "fast"], default="auto",
                        help="auto (default): Mitom when installed, else fast (uncurated PCG + rRNA only, INFO + status warning); mitom: required, exit 2 when missing; fast: never call Mitom")
         p.add_argument("--prefix", default=None)
+        p.add_argument("--no-qc", action="store_true",
+                       help="skip the qc stage after export (default: on; mtasm qc of the exported replicons with the run's reads, "
+                            "OUT/qc/qc.json, status.json qc_status + evidence.qc; never changes the run's status / exit code)")
         p.add_argument("--max-cpu-sec", type=float, default=None)
         p.add_argument("--syncasm-threads", default="auto", help="auto (1 thread on small inputs, -t on big ones) or N; 1 = pre-S10 behaviour")
         p.add_argument("--annotate-partial", action="store_true", help="also annotate partial / linear replicons when no circle was found (default: skipped, saves CPU)")
@@ -104,16 +107,20 @@ def build_parser() -> argparse.ArgumentParser:
     ci.add_argument("--platform", choices=["HIFI", "ONT"], default="HIFI")
     ci.add_argument("--workdir", default=None, help="directory for minimap2 temporaries (default: system temp)")
 
-    q = sub.add_parser("qc", help="independent QC of candidate mt sequences from any tool (genes / taxon / structure; reads not yet)",
-                       description="DESIGN_asmqc. Implemented: T (one diamond vs metasm.dmnd: genes, taxon vote, nearest accession), S (terminal overlap, "
-                                   "concatemer / dimer, ITR), F (--ref, warnings only), verdict + run aggregation. Reads (R) are not implemented yet, so a clean "
-                                   "result is 'unverified' (exit 2). Output OUTDIR/qc/{qc.json,qc.tsv,qc_genes.tsv,suggest/}. Exit: 0 pass, 2 unverified, 3 suspect_*, 4 fail / no_output, "
+    q = sub.add_parser("qc", help="independent QC of candidate mt sequences from any tool (genes / taxon / structure / reads)",
+                       description="DESIGN_asmqc. T (one diamond vs metasm.dmnd: genes, taxon vote, nearest accession), S (terminal overlap, "
+                                   "concatemer / dimer, ITR), R (--reads: depth-driven fixed-seed sample 0.25 -> 2 Gb, minimap2; coverage gaps, junction / "
+                                   "linear ends, indel clusters, breakpoints, consensus frameshifts), F (--ref, warnings only), verdict + run aggregation. "
+                                   "Without --reads a clean result is 'unverified' (exit 2, read_qc_unchecked). Output OUTDIR/qc/{qc.json,qc.tsv,qc_genes.tsv,suggest/}. Exit: 0 pass, 2 unverified, 3 suspect_*, 4 fail / no_output, "
                                    "taken from the best run (--exit-by best, default) or the worst (--exit-by worst); qc.json has both (status_best / status_worst). "
                                    "Without --taxon no foreign check is possible (status capped, warning taxon_unchecked). A --taxon with fewer than 5 library "
                                    "accessions is climbed to its first ancestor that has 5 (qc.json taxon.used / normalised_from). Library problems: mtasm dbcheck.")
     q.add_argument("--fasta", action="append", required=True, help="candidate FASTA (repeatable; pair each with --label)")
     q.add_argument("--label", action="append", default=None, help="label of the preceding --fasta (default: file stem; labels must match the --fasta count)")
-    q.add_argument("--reads", nargs="*", default=None, help="accepted, not used yet (read evidence not implemented)")
+    q.add_argument("--reads", nargs="*", default=None, help="HiFi reads (FASTA/FASTQ[.gz], several allowed) for the R evidence")
+    q.add_argument("--qc-max-bases", type=float, default=None, help="read sample cap in Gb (default 2; start 0.25, x4 until main depth >= 20)")
+    q.add_argument("--resume", action="store_true", help="reuse sub-stages in OUTDIR/qc/stages (genes / struct / ref / sample / map)")
+    q.add_argument("--resume-ignore-code", action="store_true", help="debug: with --resume, also reuse stages computed by other qc code (implies --resume)")
     q.add_argument("--ref", default=None, help="reference FASTA (F evidence, warnings only)")
     q.add_argument("--taxon", default=None, help="host taxon (a lineage token, e.g. Annelida); needed for the foreign check")
     q.add_argument("--gencode", type=int, default=None)
@@ -285,8 +292,16 @@ def cmd_qc(args) -> int:
             print(f"mtasm qc: warning: not found: {f} (reported as no_output)", file=sys.stderr)
     if args.ref and not os.path.isfile(args.ref):
         return _err(f"reference not found: {args.ref}")
-    if args.reads:
-        print("mtasm qc: warning: --reads is not used yet (read evidence not implemented); status is capped at 'unverified'", file=sys.stderr)
+    for f in args.reads or []:
+        if not os.path.isfile(f):
+            return _err(f"reads not found: {f}")
+    if args.reads and tools.find("minimap2") is None:
+        return _err("minimap2 not found (needed for --reads)")
+    from .qc.params import QcParams
+    qp = QcParams()
+    if args.qc_max_bases is not None:
+        qp.qc_max_bases = int(args.qc_max_bases * 1e9)
+        qp.qc_start_bases = min(qp.qc_start_bases, qp.qc_max_bases)
     p = preset("HIFI")
     db = Path(args.db) if args.db else genes.db_dir(p)
     if not (db / "metasm.dmnd").is_file():
@@ -295,7 +310,8 @@ def cmd_qc(args) -> int:
         return _err("diamond not found")
     try:
         doc, rc = qcrun.run_qc(list(zip(args.fasta, labels)), args.outdir, taxon=args.taxon, gencode=args.gencode, db=str(db),
-                               threads=args.threads, ref=args.ref, p=p, exit_by=args.exit_by)
+                               threads=args.threads, ref=args.ref, p=p, qp=qp, reads=args.reads, exit_by=args.exit_by,
+                               resume=args.resume or args.resume_ignore_code, ignore_code=args.resume_ignore_code)
     except tools.ToolError as e:
         return _err(str(e))
     for label, r in doc["runs"].items():
@@ -368,7 +384,7 @@ def main(argv=None) -> int:
             p.max_input_bases = int(args.sample_gb * 1e9)
         return pipeline.run_reads(args.input, args.outdir, p, resume=args.resume, keep_work=args.keep_work, keep=args.keep,
                                   prefix=args.prefix, assembler=args.assembler, seed_mode=args.seed, annotate=args.annotate,
-                                  profile=args.profile, resume_ignore_code=args.resume_ignore_code)
+                                  profile=args.profile, resume_ignore_code=args.resume_ignore_code, qc=not args.no_qc)
     if args.cmd == "export":
         from . import pipeline
         return pipeline.run_export(args.rundir, args.annotate, args.prefix, args.taxon, args.gencode, args.threads)
@@ -382,6 +398,6 @@ def main(argv=None) -> int:
         p.annotate_partial = args.annotate_partial
         return pipeline.run_contigs(args.input, args.outdir, p, reads=(args.reads or None), resume=args.resume,
                                     keep_work=args.keep_work, keep=args.keep, prefix=args.prefix, annotate=args.annotate,
-                                    profile=args.profile, resume_ignore_code=args.resume_ignore_code)
+                                    profile=args.profile, resume_ignore_code=args.resume_ignore_code, qc=not args.no_qc)
     print(f"mtasm {args.cmd}: not implemented yet", file=sys.stderr)
     return 3
