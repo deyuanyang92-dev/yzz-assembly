@@ -1,0 +1,361 @@
+#!/usr/bin/env python3
+"""Strict accuracy scoring of mt assemblies per tool x run (PLAN_beat_himt_20261209 section 4).
+
+usage: accuracy.py --runs-dir RUNS --tools himt,oatk,mtasm_new=../runs_regress/repeatspan2 --truth truth_table.tsv --out accuracy_report.tsv
+                   [--runs R1,R2] [--annotate] [--workdir DIR]
+
+Layout per tool: RUNS/<tool>/<run>/final_mt.fa  (fallback: <run>/work/out/*_mt_circles.fasta + *_mt_linear*.fasta, mtasm native).
+"name=path" gives the tool a label and a directory (relative to --runs-dir or absolute).
+status_self comes from status.json (run dir or work/out) when present, else 'complete' iff the main record says circular=yes.
+
+truth_table.tsv columns: run species truth_source accession length topology [fasta]
+  truth_source: same_species (tier 1) | read_adjudicated (2) | consensus (3) | himt (4) | none / absent_in_run (no target mt in this run:
+  no output or foreign_only passes, any mt output is a false positive / S-taxon failure).
+  fasta (optional): truth sequence, relative to the table directory; default <table dir>/<run>.fa; tier 4 (himt) with no fasta uses the
+  himt main sequence of RUNS/himt/<run>.
+  topology: circular | linear.
+
+Criteria (all must hold for strict_pass): S-id (nt_identity>=0.995 and masked identity>=0.999), S-cov (ref_cov, cand_cov>=0.99),
+S-len (|len_delta|<=max(30, 0.5% truth)), S-gap (max_unaligned<=100), S-topo, S-order, S-genes, S-taxon, S-clean.
+Values are True/False/NA. NA = could not be evaluated (no annotation: run with --annotate or give a cached Mitom annotation; no sdust/dustmasker
+for the masked identity). strict_pass = False if any criterion is False, NA if none is False but some are NA, True otherwise.
+Masking of low complexity uses sdust (or dustmasker) on the truth; TRF is not used (not installed)."""
+import argparse, glob, json, os, re, shutil, subprocess, sys, tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))   # repo root -> mtasm
+sys.path.insert(0, HERE)                     # bench/ -> metrics
+
+_MITGARD = '/home/cody/miniforge3/envs/mitgard/bin'
+if 'MINIMAP2' not in os.environ and not shutil.which('minimap2') and os.path.exists(_MITGARD + '/minimap2'):
+    os.environ['MINIMAP2'] = _MITGARD + '/minimap2'
+
+from mtasm.qc import refcmp   # noqa: E402
+from mtasm.core.itr import itr_extent   # noqa: E402
+
+COLS = ('run tool truth_tier status_self circular_self S-id S-cov S-len S-gap S-topo S-order S-genes S-taxon S-clean strict_pass '
+        'nt_identity len_delta cpu_s masked_identity ref_cov cand_cov max_unaligned main_seq n_records itr5 itr3 itr_id note').split()
+CRIT = ['S-id', 'S-cov', 'S-len', 'S-gap', 'S-topo', 'S-order', 'S-genes', 'S-taxon', 'S-clean']
+TIER = {'same_species': 1, 'read_adjudicated': 2, 'consensus': 3, 'himt': 4, 'none': 0, 'absent_in_run': 0}
+NO_TARGET = ('none', 'absent_in_run')
+PARTIAL_MARK = re.compile(r'partial|second|secondary|extra_molecule', re.I)
+NA = 'NA'
+
+def rc(s):
+    return s[::-1].translate(str.maketrans('ACGTacgtN', 'TGCAtgcaN'))
+
+def read_records(path):
+    """[(name, header, seq)] in file order; empty list when the file is missing."""
+    out = []; n = h = None; buf = []
+    if not path or not os.path.exists(path): return out
+    for l in open(path):
+        l = l.rstrip('\n')
+        if l.startswith('>'):
+            if n is not None and buf: out.append((n, h, ''.join(buf).upper()))
+            h = l[1:]; n = h.split()[0] if h.split() else ''; buf = []
+        elif n is not None: buf.append(l.strip())
+    if n is not None and buf: out.append((n, h, ''.join(buf).upper()))
+    return out
+
+# ---- candidate vs truth ---------------------------------------------------------------------------------------------------------------
+def _quality(c):
+    return (c['ref_cov'] * c['cand_cov'], c['nt_identity'])
+
+def compare_both(cand, ref, tmp):
+    """refcmp.compare of cand and of its reverse complement; the better one wins. Returns (stats, oriented cand)."""
+    a = refcmp.compare(cand, ref, tmp); b = refcmp.compare(rc(cand), ref, tmp)
+    return (a, cand) if _quality(a) >= _quality(b) else (b, rc(cand))
+
+def pick_main(records, truth, tmp):
+    """record index with the best ref_cov*cand_cov against the truth (garbage contigs and partial pieces lose); stats and oriented seq."""
+    best = None
+    for i, (n, h, s) in enumerate(records):
+        st, o = compare_both(s, truth, tmp)
+        key = (_quality(st), len(s))
+        if best is None or key > best[0]: best = (key, i, st, o)
+    return best[1], best[2], best[3]
+
+def low_complexity_mask(seq, tmp):
+    """set of 0-based positions masked by sdust (-w 64 -t 20); falls back to dustmasker; None when neither is installed."""
+    fa = os.path.join(tmp, 'mask_in.fa'); open(fa, 'w').write('>t\n' + seq + '\n')
+    sd = shutil.which('sdust') or (os.path.exists(_MITGARD + '/sdust') and _MITGARD + '/sdust')
+    pos = set()
+    if sd:
+        out = subprocess.run([sd, fa], capture_output=True, text=True).stdout
+        for l in out.splitlines():
+            p = l.split('\t')
+            if len(p) >= 3: pos.update(range(int(p[1]), int(p[2])))
+        return pos
+    dm = shutil.which('dustmasker') or '/home/cody/mybiosofts/NCBI/blast/bin/dustmasker'
+    if os.path.exists(dm):
+        out = subprocess.run([dm, '-in', fa, '-outfmt', 'interval'], capture_output=True, text=True).stdout
+        for l in out.splitlines():
+            m = re.match(r'(\d+)\s*-\s*(\d+)', l.strip())
+            if m: pos.update(range(int(m.group(1)), int(m.group(2)) + 1))
+        return pos
+    return None
+
+def masked_identity(cand, ref, mask, tmp, min_block=200):
+    """identity of cand vs ref+ref (asm20) counting only columns whose reference position is outside mask (set of positions in ref).
+    Columns = matches + mismatches + inserted bases + deleted bases. None when there is no alignment or mask is None."""
+    if mask is None: return None
+    rl = len(ref)
+    t2 = os.path.join(tmp, 'mref2.fa'); q = os.path.join(tmp, 'mcand.fa')
+    open(t2, 'w').write('>r\n' + ref + ref + '\n'); open(q, 'w').write('>c\n' + cand + '\n')
+    out = subprocess.run([refcmp._mm(), '-c', '--cs', '-x', 'asm20', '--secondary=no', t2, q], capture_output=True, text=True).stdout
+    match = cols = 0
+    for l in out.splitlines():
+        p = l.split('\t')
+        if int(p[10]) < min_block: continue
+        cs = next((x[5:] for x in p[12:] if x.startswith('cs:Z:')), None)
+        if cs is None: continue
+        r = int(p[7])
+        for m in re.finditer(r':(\d+)|\*([a-z])([a-z])|\+([a-z]+)|-([a-z]+)', cs):
+            if m.group(1):
+                n = int(m.group(1))
+                for i in range(n):
+                    if (r + i) % rl not in mask: match += 1; cols += 1
+                r += n
+            elif m.group(2):
+                if r % rl not in mask: cols += 1
+                r += 1
+            elif m.group(4):
+                if r % rl not in mask: cols += len(m.group(4))
+            else:
+                for i in range(len(m.group(5))):
+                    if (r + i) % rl not in mask: cols += 1
+                r += len(m.group(5))
+    return match / cols if cols else None
+
+def itr_info(seq):
+    """(len5, len3, identity) of the terminal inverted repeat: mtasm.core.itr.itr_extent, the one definition shared with the P2 linear
+    solver and circ.linear_class (PLAN_beat_himt 8.3: end-anchored banded gapped alignment; the old ungapped 5 % scan stopped at a
+    1 bp G-homopolymer indel and reported 257 bp for an 891 bp ITR)."""
+    return itr_extent(seq)
+
+def itr_len(seq):
+    """5' ITR length (len5 of itr_extent); 0 if none."""
+    return itr_info(seq)[0]
+
+def order_equal(a, b, linear):
+    """gene order comparison: cyclic and strand-insensitive for circles (refcmp.same_order); exact or reversed for linear molecules."""
+    if linear:
+        return bool(a) and bool(b) and (a == b or a == b[::-1])
+    return refcmp.same_order(a, b)
+
+# ---- annotation -----------------------------------------------------------------------------------------------------------------------
+def annotation_for(seq, cache_dir, annotate):
+    """(PCG, rRNA, gene_order) for a sequence via Mitom (bench/metrics.annotate, genetic code 5, cached in cache_dir); None when
+    there is no cached annotation and annotate is False. Callers can replace this with any function(seq, cache_dir, annotate)."""
+    import metrics
+    summ = os.path.join(cache_dir, 'annotation-summary.tsv')
+    if not os.path.exists(summ) and not annotate: return None
+    fa = os.path.join(cache_dir, 'in.fa')
+    if not os.path.exists(summ):
+        os.makedirs(cache_dir, exist_ok=True)
+        open(fa, 'w').write('>q\n' + seq + '\n')
+    a = metrics.annotate(fa, cache_dir)
+    return None if a is None else (a[0], a[1], a[3])
+
+# ---- tool output discovery ------------------------------------------------------------------------------------------------------------
+def parse_tools(spec, runs_dir):
+    out = []
+    for t in spec.split(','):
+        t = t.strip()
+        if not t: continue
+        name, _, p = t.partition('=')
+        p = p or name
+        out.append((name, p if os.path.isabs(p) else os.path.normpath(os.path.join(runs_dir, p))))
+    return out
+
+def find_outputs(rundir):
+    """(fasta paths used, status dict or None). final_mt.fa first; else mtasm native exports."""
+    fa = os.path.join(rundir, 'final_mt.fa')
+    paths = [fa] if os.path.exists(fa) else sorted(glob.glob(os.path.join(rundir, 'work', 'out', '*_mt_circles.fasta'))
+                                                   + glob.glob(os.path.join(rundir, 'work', 'out', '*_mt_linear*.fasta')))
+    st = None
+    for sj in (os.path.join(rundir, 'status.json'), os.path.join(rundir, 'work', 'out', 'status.json')):
+        if os.path.exists(sj):
+            try: st = json.load(open(sj)); break
+            except Exception: pass
+    return paths, st
+
+def cpu_seconds(rundir):
+    import metrics
+    for tf in (os.path.join(rundir, 'time.txt'), os.path.join(rundir, 'work', 'time.txt')):
+        if os.path.exists(tf):
+            v = metrics.parse_time(tf).get('cpu_s', '')
+            if v != '': return v
+    return NA
+
+def circular_flag(header, path=''):
+    m = re.search(r'circular=(\w+)', header or '')
+    if m: return m.group(1).lower()
+    if 'mt_linear' in os.path.basename(path): return 'no'
+    return NA
+
+# ---- truth table ----------------------------------------------------------------------------------------------------------------------
+def read_truth(path):
+    rows = {}; base = os.path.dirname(os.path.abspath(path))
+    lines = [l.rstrip('\n').split('\t') for l in open(path) if l.strip() and not l.startswith('#')]
+    hdr = lines[0]
+    for l in lines[1:]:
+        r = dict(zip(hdr, l + [''] * (len(hdr) - len(l))))
+        r['_dir'] = base
+        rows[r['run']] = r
+    return rows
+
+def load_truth_seq(row, runs_dir):
+    """(seq or None, topology) from a truth row."""
+    src = row.get('truth_source', ''); topo = (row.get('topology') or 'circular').lower()
+    if src in NO_TARGET: return None, topo
+    fa = row.get('fasta') or ''
+    fa = fa if os.path.isabs(fa) else os.path.join(row['_dir'], fa or row['run'] + '.fa')
+    recs = read_records(fa)
+    if recs: return max(recs, key=lambda x: len(x[2]))[2], topo
+    if src == 'himt':
+        recs = read_records(os.path.join(runs_dir, 'himt', row['run'], 'final_mt.fa'))
+        circ = [x for x in recs if circular_flag(x[1]) == 'yes'] or recs
+        if circ: return max(circ, key=lambda x: len(x[2]))[2], topo
+    return None, topo
+
+# ---- scoring one tool x run -----------------------------------------------------------------------------------------------------------
+def tf(x):
+    return NA if x is None else bool(x)
+
+def score(run, tool, tooldir, trow, runs_dir, workdir, annotate=False, annot_fn=None, mask_fn=None):
+    annot_fn = annot_fn or annotation_for; mask_fn = mask_fn or low_complexity_mask
+    row = dict.fromkeys(COLS, NA); row.update(run=run, tool=tool, note='')
+    src = trow['truth_source'] if trow else ''
+    row['truth_tier'] = TIER.get(src, NA) if trow else NA
+    rundir = os.path.join(tooldir, run)
+    paths, st = find_outputs(rundir)
+    recs = []; src_of = []
+    for p in paths:
+        for r in read_records(p): recs.append(r); src_of.append(p)
+    row['n_records'] = len(recs); row['cpu_s'] = cpu_seconds(rundir)
+    foreign_status = bool(st) and st.get('status') == 'foreign_only'
+    if foreign_status: recs, src_of = [], []; row['n_records'] = 0
+    if not os.path.isdir(rundir): row['note'] = 'no_run_dir'
+    truth, topo = (None, 'circular')
+    if trow: truth, topo = load_truth_seq(trow, runs_dir)
+    # status / circularity (self-reported)
+    if st and st.get('status'): row['status_self'] = st['status']
+    if recs:
+        main_i = max(range(len(recs)), key=lambda i: len(recs[i][2]))   # provisional (no truth): longest
+    else: main_i = None
+    # no target mt (Ridgeia type)
+    if src in NO_TARGET:
+        if recs:
+            row['circular_self'] = circular_flag(recs[main_i][1], src_of[main_i])
+            if row['status_self'] == NA: row['status_self'] = 'complete' if row['circular_self'] == 'yes' else 'output'
+        elif row['status_self'] == NA: row['status_self'] = 'no_output'
+        if recs:
+            row['S-taxon'] = False; row['strict_pass'] = False; row['note'] = 'false_positive: output where no target mt exists'
+            row['main_seq'] = recs[main_i][0]
+        else:
+            row['S-taxon'] = True; row['strict_pass'] = True; row['note'] = 'correctly no output'
+        return row
+    if not trow or truth is None:
+        row['note'] = (row['note'] + ' no_truth').strip()
+        if recs: row['circular_self'] = circular_flag(recs[main_i][1], src_of[main_i])
+        return row
+    if not recs:
+        if row['status_self'] == NA: row['status_self'] = 'no_output'
+        row['S-taxon'] = True
+        row['strict_pass'] = False; row['note'] = (row['note'] + ' no_output').strip()
+        for c in CRIT:
+            if row[c] == NA and c != 'S-taxon': row[c] = False
+        return row
+    os.makedirs(workdir, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='acc_', dir=workdir) as tmp:
+        mi, cmp_, oriented = pick_main(recs, truth, tmp)
+        name, hdr, seq = recs[mi]
+        row['main_seq'] = name
+        row['circular_self'] = circular_flag(hdr, src_of[mi])
+        if row['status_self'] == NA: row['status_self'] = 'complete' if row['circular_self'] == 'yes' else 'output'
+        row['nt_identity'] = round(cmp_['nt_identity'], 5); row['len_delta'] = cmp_['len_delta']
+        row['ref_cov'] = round(cmp_['ref_cov'], 4); row['cand_cov'] = round(cmp_['cand_cov'], 4)
+        row['max_unaligned'] = cmp_['max_unaligned']
+        mask = mask_fn(truth, tmp)
+        mid = masked_identity(oriented, truth, mask, tmp)
+        row['masked_identity'] = NA if mid is None else round(mid, 5)
+        # S-id
+        if mid is None: row['S-id'] = NA if cmp_['nt_identity'] >= 0.995 else False
+        else: row['S-id'] = cmp_['nt_identity'] >= 0.995 and mid >= 0.999
+        row['S-cov'] = cmp_['ref_cov'] >= 0.99 and cmp_['cand_cov'] >= 0.99
+        row['S-len'] = abs(cmp_['len_delta']) <= max(30, 0.005 * len(truth))
+        row['S-gap'] = cmp_['max_unaligned'] <= 100
+        # S-topo
+        cand_circ = row['circular_self']
+        if topo == 'linear':
+            (ti, _, _), (ci, c3, cid) = itr_info(truth), itr_info(seq)
+            row['itr5'], row['itr3'], row['itr_id'] = ci, c3, cid
+            row['S-topo'] = (cand_circ == 'no' and ti > 0 and ci > 0 and abs(ci - ti) <= max(25, 0.03 * ti) and cid >= 0.98)
+        else:
+            row['S-topo'] = NA if cand_circ == NA else (cand_circ == 'yes')
+        # S-taxon: the main molecule must be the same thing as the truth
+        row['S-taxon'] = cmp_['ref_cov'] >= 0.5 or cmp_['cand_cov'] >= 0.5
+        # S-clean: nothing but the main molecule and explicitly partial / second molecules
+        row['S-clean'] = all(PARTIAL_MARK.search(h or '') for i, (n, h, s) in enumerate(recs) if i != mi)
+        if not row['S-clean']: row['note'] = (row['note'] + ' extra_records').strip()
+        # S-order / S-genes (Mitom annotation of both, cache beside the run output and the truth)
+        a_c = annot_fn(oriented, os.path.join(workdir, 'annot', tool, run), annotate)
+        a_t = annot_fn(truth, os.path.join(workdir, 'annot', 'truth', run), annotate)
+        if a_c is None or a_t is None:
+            row['S-order'] = row['S-genes'] = NA
+            row['note'] = (row['note'] + ' no_annotation').strip()
+        else:
+            row['S-order'] = order_equal(a_c[2], a_t[2], topo == 'linear')
+            row['S-genes'] = a_c[0] >= a_t[0] and a_c[1] >= a_t[1]
+    for c in CRIT:
+        if isinstance(row[c], bool): continue
+        if row[c] != NA: row[c] = tf(row[c])
+    vals = [row[c] for c in CRIT]
+    row['strict_pass'] = False if any(v is False for v in vals) else (NA if any(v == NA for v in vals) else True)
+    return row
+
+def summarize(rows):
+    """per tool: n runs, completion rate (self-reported complete AND circular or linear molecule), strict pass, false positives."""
+    out = {}
+    for r in rows:
+        s = out.setdefault(r['tool'], dict(n=0, complete=0, strict=0, strict_na=0, false_pos=0))
+        s['n'] += 1
+        if r['status_self'] == 'complete' and r['circular_self'] in ('yes', 'no'): s['complete'] += 1   # self-reported, includes false positives
+        if r['truth_tier'] == 0:
+            if r['strict_pass'] is False: s['false_pos'] += 1
+            continue
+        if r['strict_pass'] is True: s['strict'] += 1
+        elif r['strict_pass'] == NA: s['strict_na'] += 1
+    return out
+
+def fmt(v):
+    return ('True' if v else 'False') if isinstance(v, bool) else str(v)
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('--runs-dir', required=True); ap.add_argument('--tools', required=True)
+    ap.add_argument('--truth', required=True); ap.add_argument('--out', required=True)
+    ap.add_argument('--runs', default=''); ap.add_argument('--annotate', action='store_true', help='run Mitom for missing annotations')
+    ap.add_argument('--workdir', default='')
+    a = ap.parse_args(argv)
+    truth = read_truth(a.truth)
+    runs = [r for r in a.runs.split(',') if r] or list(truth)
+    workdir = a.workdir or os.path.join(os.path.dirname(os.path.abspath(a.out)), 'accuracy_work')
+    rows = []
+    for run in runs:
+        for tool, tdir in parse_tools(a.tools, a.runs_dir):
+            rows.append(score(run, tool, tdir, truth.get(run), a.runs_dir, workdir, annotate=a.annotate))
+            print(run, tool, rows[-1]['strict_pass'], rows[-1]['nt_identity'], file=sys.stderr)
+    with open(a.out, 'w') as f:
+        f.write('\t'.join(COLS) + '\n')
+        for r in rows: f.write('\t'.join(fmt(r[c]) for c in COLS) + '\n')
+    summ = summarize(rows)
+    sp = os.path.splitext(a.out)[0] + '_summary.tsv'
+    with open(sp, 'w') as f:
+        f.write('tool\tn_runs\tcomplete\tstrict_pass\tstrict_NA\tfalse_positives\n')
+        for t, s in summ.items(): f.write('%s\t%d\t%d\t%d\t%d\t%d\n' % (t, s['n'], s['complete'], s['strict'], s['strict_na'], s['false_pos']))
+    print(open(sp).read())
+
+if __name__ == '__main__':
+    main()
