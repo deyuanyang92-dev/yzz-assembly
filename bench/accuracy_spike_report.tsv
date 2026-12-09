@@ -1,0 +1,6 @@
+run	tool	truth_tier	status_self	circular_self	S-id	S-cov	S-len	S-gap	S-topo	S-order	S-genes	S-taxon	S-clean	strict_pass	nt_identity	len_delta	cpu_s	masked_identity	ref_cov	cand_cov	max_unaligned	main_seq	n_records	itr5	itr3	itr_id	note
+spike_3x	mtasm_integ	1	foreign_only	NA	False	False	False	False	False	False	False	True	False	False	NA	NA	101.9	NA	NA	NA	NA	NA	0	NA	NA	NA	no_output
+spike_5x	mtasm_integ	1	partial	NA	False	False	False	False	False	False	False	True	False	False	NA	NA	336.9	NA	NA	NA	NA	NA	0	NA	NA	NA	no_output
+spike_10x	mtasm_integ	1	partial	NA	False	False	False	False	False	False	False	True	False	False	NA	NA	1503.1	NA	NA	NA	NA	NA	0	NA	NA	NA	no_output
+spike_30x	mtasm_integ	1	partial	NA	False	False	False	False	False	False	False	True	False	False	NA	NA	294.2	NA	NA	NA	NA	NA	0	NA	NA	NA	no_output
+spike_3x_full	mtasm_integ	1	partial	NA	False	False	False	False	False	False	False	True	False	False	NA	NA	9105.8	NA	NA	NA	NA	NA	0	NA	NA	NA	no_output

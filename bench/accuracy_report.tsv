@@ -1,0 +1,75 @@
+run	tool	truth_tier	status_self	circular_self	S-id	S-cov	S-len	S-gap	S-topo	S-order	S-genes	S-taxon	S-clean	strict_pass	nt_identity	len_delta	cpu_s	masked_identity	ref_cov	cand_cov	max_unaligned	main_seq	n_records	itr5	itr3	itr_id	note
+ERR6897437	himt	2	output	no	True	True	True	True	True	True	True	True	True	True	1.0	0	3653.6	1.0	1.0	1.0	0	edge_98	1	891	892	0.9978	
+ERR6897437	oatk	2	output	no	True	False	False	True	False	False	True	True	True	False	1.0	-2626	768.0	1.0	0.8576	1.0	0	ctg000001l	1	0	0	0.0	
+ERR6897437	oatk_c30	2	output	no	True	False	False	True	False	True	True	True	True	False	1.0	-467	985.4	1.0	0.9747	1.0	0	ctg000001l	1	0	0	0.0	
+ERR6897437	mitohifi	2	output	no	False	True	False	True	False	False	False	True	True	False	0.81868	-3344	1215.2	0.82496	1.0	1.0	0	ptg000002l_rotated	1	0	0	0.0	
+ERR6897437	mtasm_old	2	partial	NA	False	False	False	False	False	False	False	True	False	False	NA	NA	984.5	NA	NA	NA	NA	NA	0	NA	NA	NA	no_output
+ERR6897437	mtasm_integ	2	complete	NA	False	False	False	False	False	False	False	True	False	False	NA	NA	586.9	NA	NA	NA	NA	NA	0	NA	NA	NA	no_output
+ERR6897438	himt	2	output	no	True	True	False	False	False	True	True	True	True	False	0.99978	125	19251.5	0.99994	0.9999	0.9934	123	edge_418	1	0	0	0.0	
+ERR6897438	oatk	2	output	no	True	False	False	True	False	False	False	True	True	False	1.0	-4232	861.0	1.0	0.7705	1.0	0	ctg000001l	1	0	0	0.0	
+ERR6897438	oatk_c30	2	output	no	True	False	False	True	False	True	True	True	True	False	1.0	-467	3559.4	1.0	0.9747	1.0	0	ctg000001l	1	0	0	0.0	
+ERR6897438	mitohifi	2	output	no	False	True	False	True	False	True	True	True	True	False	0.98948	194	1344.9	0.98921	1.0	1.0	0	ptg000001l_rotated	1	0	0	0.0	
+ERR6897438	mtasm_old	2	partial	NA	False	False	False	False	False	False	False	True	False	False	NA	NA	1145.9	NA	NA	NA	NA	NA	0	NA	NA	NA	no_output
+ERR6897438	mtasm_integ	2	complete	NA	False	False	False	False	False	False	False	True	False	False	NA	NA	655.0	NA	NA	NA	NA	NA	0	NA	NA	NA	no_output
+ERR11641088	himt	1	complete	yes	True	True	False	True	True	True	True	True	True	False	1.0	251	10768.2	1.0	1.0	1.0	0	edge_1	1	NA	NA	NA	
+ERR11641088	oatk	1	complete	yes	True	True	True	True	True	True	True	True	True	True	1.0	0	115218.5	1.0	1.0	1.0	0	ctg000001c	1	NA	NA	NA	
+ERR11641088	oatk_c30	1	complete	yes	True	True	True	True	True	True	True	True	True	True	1.0	0	117083.3	1.0	1.0	1.0	0	ctg000001c	1	NA	NA	NA	
+ERR11641088	mitohifi	1	complete	yes	False	True	True	True	True	True	True	True	True	False	0.99708	1	18474.4	0.9972	1.0	1.0	0	ptg000007l_rotated	1	NA	NA	NA	
+ERR11641088	mtasm_old	1	complete_with_partial	yes	True	True	True	True	True	True	True	True	False	False	1.0	0	1234.8	1.0	1.0	1.0	0	ERR11641088_mt_circle_1	4	NA	NA	NA	extra_records
+ERR11641088	mtasm_integ	1	complete	yes	True	True	True	True	True	True	True	True	True	True	1.0	0	803.2	1.0	1.0	1.0	0	ERR11641088_mt_circle_1	1	NA	NA	NA	
+ERR12319376	himt	1	complete	yes	True	True	True	True	True	True	True	True	True	True	0.99961	-2	6003.6	0.99967	1.0	1.0	0	edge_71	1	NA	NA	NA	
+ERR12319376	oatk	1	complete	yes	True	True	True	True	True	False	True	True	True	False	0.99961	-2	788.4	0.99967	1.0	1.0	0	ctg000001c	1	NA	NA	NA	
+ERR12319376	oatk_c30	1	no_output	NA	False	False	False	False	False	False	False	True	False	False	NA	NA	NA	NA	NA	NA	NA	NA	0	NA	NA	NA	no_run_dir no_output
+ERR12319376	mitohifi	1	no_output	NA	False	False	False	False	False	False	False	True	False	False	NA	NA	774.1	NA	NA	NA	NA	NA	0	NA	NA	NA	no_output
+ERR12319376	mtasm_old	1	complete	yes	True	True	True	True	True	True	True	True	True	True	0.99961	-2	475.9	0.99967	1.0	1.0	0	ERR12319376_mt_circle_1	1	NA	NA	NA	
+ERR12319376	mtasm_integ	1	complete	yes	True	True	True	True	True	True	True	True	True	True	0.99961	-2	465.5	0.99967	1.0	1.0	0	ERR12319376_mt_circle_1	1	NA	NA	NA	
+ERR12760787	himt	1	complete	yes	False	True	True	True	True	False	True	True	True	False	0.9988	-9	1619.9	0.99878	1.0	1.0	0	edge_7	1	NA	NA	NA	
+ERR12760787	oatk	1	complete	yes	False	True	True	True	True	False	True	True	True	False	0.9988	-9	670.4	0.99878	1.0	1.0	0	ctg000001c	1	NA	NA	NA	
+ERR12760787	oatk_c30	1	no_output	NA	False	False	False	False	False	False	False	True	False	False	NA	NA	NA	NA	NA	NA	NA	NA	0	NA	NA	NA	no_run_dir no_output
+ERR12760787	mitohifi	1	no_output	NA	False	False	False	False	False	False	False	True	False	False	NA	NA	730.2	NA	NA	NA	NA	NA	0	NA	NA	NA	no_output
+ERR12760787	mtasm_old	1	complete	yes	False	True	True	True	True	True	True	True	True	False	0.9988	-9	441.2	0.99878	1.0	1.0	0	ERR12760787_mt_circle_1	1	NA	NA	NA	
+ERR12760787	mtasm_integ	1	complete	yes	False	True	True	True	True	False	True	True	True	False	0.9988	-9	435.6	0.99878	1.0	1.0	0	ERR12760787_mt_circle_1	1	NA	NA	NA	
+ERR13245300	himt	1	complete	yes	True	True	True	True	True	NA	NA	True	False	False	0.99967	4	2940.6	0.99967	1.0	1.0	0	edge_8	3	NA	NA	NA	extra_records no_annotation
+ERR13245300	oatk	1	complete	yes	True	True	True	True	True	True	True	True	True	True	0.99967	4	2185.4	0.99967	1.0	1.0	0	ctg000001c	1	NA	NA	NA	
+ERR13245300	oatk_c30	1	complete	yes	True	True	True	True	True	NA	NA	True	True	NA	0.99967	4	2703.3	0.99967	1.0	1.0	0	ctg000001c	1	NA	NA	NA	no_annotation
+ERR13245300	mitohifi	1	output	no	True	False	False	False	False	False	False	True	True	False	0.99857	-1579	4040.6	1.0	0.6886	0.7542	3085	ptg000003l_rotated	1	NA	NA	NA	
+ERR13245300	mtasm_old	1	complete	yes	True	True	True	True	True	False	True	True	True	False	0.99967	4	1933.6	0.99967	1.0	1.0	0	ERR13245300_mt_circle_1	1	NA	NA	NA	
+ERR13245300	mtasm_integ	1	complete	yes	True	True	True	True	True	False	True	True	True	False	0.99967	4	962.4	0.99967	1.0	1.0	0	ERR13245300_mt_circle_1	1	NA	NA	NA	
+ERR13420773	himt	1	complete	yes	True	False	False	True	True	True	True	True	True	False	0.99994	-444	3232.7	0.99994	0.973	1.0	0	edge_56	1	NA	NA	NA	
+ERR13420773	oatk	1	complete	yes	True	True	True	True	True	True	True	True	True	True	0.99988	0	801.5	0.99988	1.0	1.0	0	ctg000001c	1	NA	NA	NA	
+ERR13420773	oatk_c30	1	complete	yes	True	True	True	True	True	True	True	True	True	True	0.99988	0	4612.4	0.99988	1.0	1.0	0	ctg000001c	1	NA	NA	NA	
+ERR13420773	mitohifi	1	complete	yes	False	True	True	True	True	True	True	True	True	False	0.99891	-1	1671.9	0.99894	1.0	1.0	0	ptg000002l_rc_rotated	1	NA	NA	NA	
+ERR13420773	mtasm_old	1	complete	yes	True	True	True	True	True	True	True	True	True	True	0.99976	-2	686.7	0.99988	1.0	1.0	0	ERR13420773_mt_circle_1	1	NA	NA	NA	
+ERR13420773	mtasm_integ	1	complete	yes	True	True	True	True	True	True	True	True	True	True	0.99976	-2	576.0	0.99988	1.0	1.0	0	ERR13420773_mt_circle_1	1	NA	NA	NA	
+ERR13725949	himt	0	complete	yes	NA	NA	NA	NA	NA	NA	NA	False	NA	False	NA	NA	913.5	NA	NA	NA	NA	edge_13	1	NA	NA	NA	false_positive: output where no target mt exists
+ERR13725949	oatk	0	complete	yes	NA	NA	NA	NA	NA	NA	NA	False	NA	False	NA	NA	229.2	NA	NA	NA	NA	ctg000001c	1	NA	NA	NA	false_positive: output where no target mt exists
+ERR13725949	oatk_c30	0	no_output	NA	NA	NA	NA	NA	NA	NA	NA	True	NA	True	NA	NA	NA	NA	NA	NA	NA	NA	0	NA	NA	NA	correctly no output
+ERR13725949	mitohifi	0	no_output	NA	NA	NA	NA	NA	NA	NA	NA	True	NA	True	NA	NA	227.8	NA	NA	NA	NA	NA	0	NA	NA	NA	correctly no output
+ERR13725949	mtasm_old	0	foreign_only	NA	NA	NA	NA	NA	NA	NA	NA	True	NA	True	NA	NA	207.7	NA	NA	NA	NA	NA	0	NA	NA	NA	correctly no output
+ERR13725949	mtasm_integ	0	foreign_only	NA	NA	NA	NA	NA	NA	NA	NA	True	NA	True	NA	NA	586.5	NA	NA	NA	NA	NA	0	NA	NA	NA	correctly no output
+ERR14209174	himt	1	complete	yes	False	True	True	True	True	True	True	True	True	False	0.99482	-5	59827.2	0.99719	1.0	1.0	0	edge_6077	1	NA	NA	NA	
+ERR14209174	oatk	1	output	no	False	False	False	True	False	True	True	True	True	False	0.99724	-1632	17058.9	0.99712	0.9093	1.0	0	ctg000001l	1	NA	NA	NA	
+ERR14209174	oatk_c30	1	no_output	NA	False	False	False	False	False	False	False	True	False	False	NA	NA	NA	NA	NA	NA	NA	NA	0	NA	NA	NA	no_run_dir no_output
+ERR14209174	mitohifi	1	complete	yes	False	True	True	True	True	True	True	True	True	False	0.99078	-26	21725.6	0.99579	1.0	1.0	0	atg000002l_rotated	1	NA	NA	NA	
+ERR14209174	mtasm_old	1	partial	NA	False	False	False	False	False	False	False	True	False	False	NA	NA	2133.4	NA	NA	NA	NA	NA	0	NA	NA	NA	no_output
+ERR14209174	mtasm_integ	1	complete	yes	False	True	True	True	True	True	True	True	True	False	0.99374	-2	2284.0	0.99719	1.0	1.0	0	ERR14209174_mt_circle_1	1	NA	NA	NA	
+ERR14835533	himt	1	complete	yes	True	True	True	True	True	True	True	True	True	True	0.99888	-4	5011.3	0.99943	1.0	1.0	0	edge_1	1	NA	NA	NA	
+ERR14835533	oatk	1	output	no	True	True	False	True	False	False	True	True	True	False	0.99858	2407	264.4	0.99945	1.0	1.0	0	ctg000001l	1	NA	NA	NA	
+ERR14835533	oatk_c30	1	no_output	NA	False	False	False	False	False	False	False	True	False	False	NA	NA	NA	NA	NA	NA	NA	NA	0	NA	NA	NA	no_run_dir no_output
+ERR14835533	mitohifi	1	complete	yes	True	True	True	True	True	True	True	True	True	True	0.99882	-4	4342.5	0.99934	1.0	1.0	0	atg000001l_rotated	1	NA	NA	NA	
+ERR14835533	mtasm_old	1	complete	yes	True	True	True	True	True	True	True	True	True	True	0.99888	-4	328.4	0.99943	1.0	1.0	0	ERR14835533_mt_circle_1	1	NA	NA	NA	
+ERR14835533	mtasm_integ	1	complete	yes	True	True	True	True	True	True	True	True	True	True	0.99888	-4	286.1	0.99943	1.0	1.0	0	ERR14835533_mt_circle_1	1	NA	NA	NA	
+ERR6412040	himt	1	complete	yes	True	True	True	True	True	True	True	True	True	True	0.99993	1	7682.4	1.0	1.0	1.0	0	edge_172	1	NA	NA	NA	
+ERR6412040	oatk	1	complete	yes	True	True	True	True	True	True	True	True	True	True	0.99993	1	846.4	1.0	1.0	1.0	0	ctg000001c	1	NA	NA	NA	
+ERR6412040	oatk_c30	1	no_output	NA	False	False	False	False	False	False	False	True	False	False	NA	NA	NA	NA	NA	NA	NA	NA	0	NA	NA	NA	no_run_dir no_output
+ERR6412040	mitohifi	1	complete	yes	True	True	True	True	True	True	True	True	True	True	1.0	0	1182.5	1.0	1.0	1.0	0	ptg000001l_rc_rotated	1	NA	NA	NA	
+ERR6412040	mtasm_old	1	complete	yes	True	True	True	True	True	True	True	True	True	True	0.99993	1	641.1	1.0	1.0	1.0	0	ERR6412040_mt_circle_1	1	NA	NA	NA	
+ERR6412040	mtasm_integ	1	complete	yes	True	True	True	True	True	True	True	True	True	True	0.99993	1	718.3	1.0	1.0	1.0	0	ERR6412040_mt_circle_1	1	NA	NA	NA	
+ERR8575393	himt	1	complete	yes	True	True	True	True	True	True	True	True	True	True	0.99961	-6	5832.0	0.9996	1.0	1.0	0	edge_206	1	NA	NA	NA	
+ERR8575393	oatk	1	complete	yes	True	True	True	True	True	True	True	True	True	True	0.99961	-6	697.2	0.9996	1.0	1.0	0	ctg000001c	1	NA	NA	NA	
+ERR8575393	oatk_c30	1	no_output	NA	False	False	False	False	False	False	False	True	False	False	NA	NA	NA	NA	NA	NA	NA	NA	0	NA	NA	NA	no_run_dir no_output
+ERR8575393	mitohifi	1	no_output	NA	False	False	False	False	False	False	False	True	False	False	NA	NA	2063.6	NA	NA	NA	NA	NA	0	NA	NA	NA	no_output
+ERR8575393	mtasm_old	1	complete	yes	True	True	True	True	True	True	True	True	True	True	0.99961	-6	420.9	0.9996	1.0	1.0	0	ERR8575393_mt_circle_1	1	NA	NA	NA	
+ERR8575393	mtasm_integ	1	complete	yes	True	True	True	True	True	True	True	True	True	True	0.99961	-6	490.0	0.9996	1.0	1.0	0	ERR8575393_mt_circle_1	1	NA	NA	NA	
+ERR6897437	mtasm_integ_lin	2	complete	no	True	True	True	True	True	True	True	True	True	True	0.99989	-14	586.9	1.0	0.9992	1.0	0	ERR6897437_mt_linear	1	886	883	0.9955	
+ERR6897438	mtasm_integ_lin	2	complete	no	True	True	True	True	True	True	True	True	True	True	0.99984	-12	655.0	0.99994	0.9992	1.0	0	ERR6897438_mt_linear	1	886	885	0.9989	
