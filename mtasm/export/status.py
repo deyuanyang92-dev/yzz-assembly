@@ -38,6 +38,7 @@ def build(run_status: dict, res: dict, annots: list[dict], outputs: dict, xp: Ex
     st["replicons"] = [replicon_row(r) for r in res["replicons"]]
     st["n_circles"] = sum(r["verdict"] == "circle" for r in res["replicons"])
     st["n_partial"] = sum(r["verdict"] == "partial" for r in res["replicons"])
+    st["n_linear"] = sum(r["verdict"] == "linear_molecule" for r in res["replicons"])     # T15a: end-to-end linear mt molecules (complete, circular=no)
     st["n_unresolved"] = res.get("n_unresolved", 0)
     st["annotation"] = annots
     st["fallbacks"] = [a for a in annots if a["used"] != a["requested"] and a["requested"] != "auto"]
@@ -97,7 +98,7 @@ def write_tables(out, reps: list[dict], no_reads: bool = False) -> None:
 
 def write_summary(out, st: dict, rec: dict | None) -> None:
     lines = [f"status={st['status']} kind={st['kind']} reasons={','.join(st['reasons']) or '-'}",
-             f"circles={st['n_circles']} partial={st['n_partial']} unresolved={st['n_unresolved']}"]
+             f"circles={st['n_circles']} linear={st.get('n_linear', 0)} partial={st['n_partial']} unresolved={st['n_unresolved']}"]
     lines += [f"WARNING {w}" for w in st.get("warnings", []) if w.startswith("annotation_degraded")]
     if rec:
         lines.append(f"recruit rounds={rec.get('rounds')} depth={rec.get('depth')} reads={rec.get('n_reads')}")

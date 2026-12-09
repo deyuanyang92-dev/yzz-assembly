@@ -23,7 +23,7 @@ def replicon_records(res: dict, prefix: str) -> list:
     circular=no, other partial contigs -> no topology tag (qc reads them as unknown: a broken contig is not claimed linear)."""
     reps = res.get("replicons") or []
     circles = [r for r in reps if r["verdict"] == "circle"]
-    partial = [r for r in reps if r["verdict"] == "partial"]
+    partial = [r for r in reps if r["verdict"] in ("partial", "linear_molecule")]
     out = [(f"{prefix}_mt_circle_{i} circular=yes", r["seq"]) for i, r in enumerate(circles, 1)]
     cont = [r for r in partial if r["reason"] != "linear_molecule"]
     lin = [r for r in partial if r["reason"] == "linear_molecule"]

@@ -329,7 +329,7 @@ def apply(d, p: Params, probe, has_reads: bool = True) -> None:
     order = sorted(cur, key=lambda r: (-r.best.length, r.id))
     rank = {id(r): i for i, r in enumerate(order)}
     fate: dict = {}
-    for y in sorted([r for r in d.mt_partial if r.verdict == "partial" and r.best is not None and r.best.seq], key=lambda r: (r.best.length, r.id)):
+    for y in sorted([r for r in d.mt_partial if r.verdict in ("partial", "linear_molecule") and r.best is not None and r.best.seq], key=lambda r: (r.best.length, r.id)):
         for z in order:
             if rank[id(z)] >= rank[id(y)]:
                 break

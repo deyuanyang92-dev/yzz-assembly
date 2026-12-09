@@ -79,7 +79,7 @@ def test_h2_short_flank_low_copy_piece_stays_partial(depth, cdepth, reason):
     lin = _rep("c0", 8000, [("COX1", 1500, 2200), ("COX2", 3000, 3700), ("COX3", 4500, 5200)], depth)
     lin.reason = reason
     _decide(lin, cdepth)
-    assert lin.verdict == "partial" and lin.role != "numt"
+    assert lin.verdict == ("linear_molecule" if reason == "linear_molecule" else "partial") and lin.role != "numt"      # T15a: linear_molecule verdict
     lin2 = _rep("c0", 8000, [("COX1", 1500, 2200), ("COX2", 3000, 3700), ("COX3", 4500, 5200)], depth)
     _decide(lin2, cdepth, replace(Params(), numt_rule="r6"))                # R6 switch: excluded
     assert lin2.verdict == "excluded"
@@ -89,7 +89,7 @@ def test_h2_long_flank_linear_molecule_is_kept():
     lin = _rep("c0", 39628, [("CYTB", 22, 887), ("COX1", 3388, 4798), ("COX3", 6368, 6770)], 45.2)
     lin.reason = "linear_molecule"
     _decide(lin, 310.0)
-    assert lin.verdict == "partial"
+    assert lin.verdict == "linear_molecule"                       # kept (not NUMT-excluded); T15a verdict
 
 
 def test_h2_oatk_39kb_numt_still_excluded():

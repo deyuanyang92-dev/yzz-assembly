@@ -154,7 +154,9 @@ def decide(rs: RepliconSet, p: Params | None = None, has_reads: bool = True, ter
         if r.reason not in ("linear_molecule", "broken", "linear_or_broken", "annotated_only", "low_depth", "repeat_conflict", "circ_unverified") \
                 and r.reason not in THREAD_REASONS and r.reason not in BRIDGE_REASONS:
             r.reason = "linear_or_broken"
-        d.mt_partial.append(r)
+        if r.reason == "linear_molecule":              # PLAN 10.2 d / T15a: an end-to-end resolved linear molecule counts as complete (topology stays separate)
+            r.verdict = "linear_molecule"
+        d.mt_partial.append(r)                         # (mt_partial keeps every non-circle mt record for export; status counts verdict == "partial" only)
     for r in rs.unassigned:
         r.verdict, r.reason = "excluded", "unassigned_circle"
         d.excluded.append(r)
@@ -167,10 +169,12 @@ def decide(rs: RepliconSet, p: Params | None = None, has_reads: bool = True, ter
             d.length_warnings[r.id] = "short"
         elif L > p.screen_max:
             d.length_warnings[r.id] = "long"
-    d.reasons = sorted({r.reason for r in d.mt_partial})
-    if d.mt_circles and not d.mt_partial:
+    broken = [r for r in d.mt_partial if r.verdict != "linear_molecule"]      # verdict partial: ring / linear pieces not resolved end to end
+    n_main = len(d.mt_circles) + (len(d.mt_partial) - len(broken))            # circles + linear_molecule (T15a)
+    d.reasons = sorted({r.reason for r in broken})
+    if n_main and not broken:
         d.status, d.kind = "complete", "circles"
-    elif d.mt_circles:
+    elif n_main:
         d.status, d.kind = "complete_with_partial", "circles+genes"
     elif d.mt_partial:
         d.status, d.kind = "partial", "genes"

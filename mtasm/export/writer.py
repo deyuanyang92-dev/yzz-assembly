@@ -65,7 +65,7 @@ def unit_names(items: list, pre: str) -> list:
     <pre>_mt_linear[_i]; others None). The single source of the identifiers shared by FASTA, mito.paths.tsv and the GFA P lines."""
     circ = [i for i, (v, _) in enumerate(items) if v == "circle"]
     cont = [i for i, (v, rs) in enumerate(items) if v == "partial" and rs != "linear_molecule"]
-    lin = [i for i, (v, rs) in enumerate(items) if v == "partial" and rs == "linear_molecule"]
+    lin = [i for i, (v, rs) in enumerate(items) if v in ("partial", "linear_molecule") and rs == "linear_molecule"]     # T15a: verdict linear_molecule (older result.json: partial)
     out: list = [None] * len(items)
     for k, i in enumerate(circ, 1):
         out[i] = f"{pre}_mt_circle_{k}"
@@ -112,7 +112,7 @@ def export_run(out, prefix: str, p: Params, res: dict, run_status: dict, rec: di
     reps = res["replicons"]
     no_reads = stt.no_reads_run(run_status)
     circles = [r for r in reps if r["verdict"] == "circle"]
-    partial = [r for r in reps if r["verdict"] == "partial"]
+    partial = [r for r in reps if r["verdict"] in ("partial", "linear_molecule")]
     for d in ("mt_circles", "mtgenes", "graph", "extras"):
         if (out / d).exists():
             shutil.rmtree(out / d)

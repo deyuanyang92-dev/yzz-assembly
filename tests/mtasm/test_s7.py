@@ -189,6 +189,21 @@ def test_decide_partial_reasons(kw, reason):
     assert d.status == "partial" and d.kind == "genes" and d.mt_partial[0].reason == reason and not d.mt_circles
 
 
+def test_decide_linear_molecule_counts_as_complete():
+    """PLAN 10.4 / T15a: linear_molecule is an end-to-end resolved main molecule (verdict linear_molecule, role mt); topology reported separately."""
+    d = dc.decide(_set([], [_rep("l", circular="no", reason="linear_molecule")]), P)
+    assert d.status == "complete" and d.kind == "circles" and not d.mt_circles and d.reasons == []
+    assert d.mt_partial[0].verdict == "linear_molecule" and d.mt_partial[0].role == "mt"
+    d = dc.decide(_set([], [_rep("l", circular="no", reason="linear_molecule"), _rep("b", circular="no", reason="broken")]), P)
+    assert d.status == "complete_with_partial" and d.kind == "circles+genes" and d.reasons == ["broken"]
+    d = dc.decide(_set([], [_rep("l", circular="no", reason="linear_molecule"), _rep("m", circular="no", reason="linear_molecule")]), P)
+    assert d.status == "complete" and [r.verdict for r in d.mt_partial] == ["linear_molecule"] * 2           # two linear chromosomes
+    d = dc.decide(_set([_rep("c")], [_rep("l", circular="no", reason="linear_molecule")]), P)
+    assert d.status == "complete" and len(d.mt_circles) == 1
+    d = dc.decide(_set([], [_rep("b", circular="no", reason="broken")]), P)
+    assert d.status == "partial"                                                      # broken alone stays partial
+
+
 def test_decide_low_depth_needs_reads():
     d = dc.decide(_set([_rep(circular="unverified", depth=0.0)]), P, has_reads=False)
     assert d.mt_partial[0].reason == "circ_unverified"
@@ -197,9 +212,9 @@ def test_decide_low_depth_needs_reads():
 def test_decide_circle_and_linear_reasons():
     d = dc.decide(_set([_rep()]), P)
     assert d.status == "complete" and d.kind == "circles" and d.exit_code == 0
-    for rsn in ("linear_molecule", "broken", "linear_or_broken"):
+    for rsn in ("broken", "linear_or_broken"):
         d = dc.decide(_set([], [_rep("l", circular="no", reason=rsn)]), P)
-        assert d.status == "partial" and d.mt_partial[0].reason == rsn
+        assert d.status == "partial" and d.mt_partial[0].reason == rsn and d.mt_partial[0].verdict == "partial"
     d = dc.decide(_set([_rep("c")], [_rep("l", circular="no", reason="broken")]), P)
     assert d.status == "complete_with_partial" and d.kind == "circles+genes"
     assert d.reasons == ["broken"]
@@ -266,7 +281,7 @@ def test_decide_fixture_f_multi_ring(fixtures_dir):
 def test_decide_fixture_h_linear(fixtures_dir):
     rs, _ = _run(fixtures_dir, "h")
     d = dc.decide(rs, P)
-    assert d.status == "partial" and not d.mt_circles and "linear_molecule" in d.reasons
+    assert d.status == "complete" and not d.mt_circles and d.reasons == [] and d.mt_partial[0].reason == "linear_molecule"     # T15a: linear_molecule is complete
 
 
 def test_decide_mixed_a_plus_e(fixtures_dir):
@@ -289,3 +304,14 @@ def test_no_gene_gate_fixture_i_and_j(fixtures_dir):
     d = dc.decide(rs, P)
     assert [r.reason for r in d.excluded] == ["unassigned_circle"] and len(d.mt_circles) == 1
     assert all(r.role != "unassigned_circle" for r in d.mt_circles)
+
+
+def test_linear_molecule_verdict_names_and_counts():
+    """T15a: verdict linear_molecule keeps the _mt_linear file name (also older result.json: partial + reason linear_molecule); n_linear counted apart."""
+    from mtasm.export import status as stt, writer
+    items = [("circle", ""), ("linear_molecule", "linear_molecule"), ("partial", "linear_molecule"), ("partial", "broken")]
+    assert writer.unit_names(items, "pre") == ["pre_mt_circle_1", "pre_mt_linear_1", "pre_mt_linear_2", "pre_mtDNA_contig"]
+    rep = lambda v, r: {"id": "x", "length": 1, "depth": 1, "rel_copy": 1, "role": "mt", "verdict": v, "reason": r, "circular": "no", "method": "", "span_reads": 0,
+                        "repcheck": "none", "gene_completeness": None}
+    st = stt.build({}, {"status": "complete", "kind": "circles", "reasons": [], "replicons": [rep("linear_molecule", "linear_molecule"), rep("partial", "broken")]}, [], {})
+    assert st["n_linear"] == 1 and st["n_partial"] == 1 and st["n_circles"] == 0
