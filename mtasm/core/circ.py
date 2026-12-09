@@ -18,7 +18,7 @@ from mtasm.model import CircEvidence
 from mtasm.io.fastx import read_fastx, revcomp, write_fasta
 from mtasm.io.paf import Paf, read_paf
 # moved to the layer-neutral mtasm.seqov (same objects, re-exported so old imports keep working)
-from mtasm.seqov import itr_extent, SelfOv, _overlap_aln, distinct4_frac, inverted_terminal, is_low_complexity, overlap_identity  # noqa: F401
+from mtasm.seqov import itr_extent, SelfOv, _overlap_aln, _overlap_aln_window, distinct4_frac, inverted_terminal, is_low_complexity, overlap_identity  # noqa: F401
 
 
 # ------------------------------------------------------------------------------------------------ self overlap
@@ -79,12 +79,18 @@ def self_overlaps(seq: str, p: Params) -> list:
 def _self_overlaps(seq: str, p: Params) -> list:
     L = len(seq)
     out = []
+    min_shift = max(2 * p.ident_slack + 1, 100)
     for sh in _shift_candidates(seq, p):
+        # BUG B: periodic low-complexity sequence used to produce 1--2 bp
+        # pseudo-rings.  It is also unsafe to correct the voted diagonal by
+        # more than the shift itself below, hence the ident_slack bound.
+        if sh < min_shift:
+            continue
         ov = L - sh
         if ov < p.hint_min_overlap:
             continue
         ident, d0 = _overlap_aln(seq[sh:], seq[:ov], p)
-        if d0 and 0 < sh - d0 < L and getattr(p, "ident_indel_penalty", True):
+        if d0 and min_shift <= sh - d0 < L and getattr(p, "ident_indel_penalty", True):
             # R7 H4: the most-voted diagonal can sit past an indel inside the anchor span; the cut is where the second copy
             # of seq[0] starts (first window's offset), not the voted diagonal
             sh2 = sh - d0

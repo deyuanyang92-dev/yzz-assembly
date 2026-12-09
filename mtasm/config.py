@@ -92,6 +92,15 @@ class Params:
     sdbg_scale_keep_frac: float = 0.9   # accept a larger ell only if >= this fraction of the parent's syncmers survive in the children (S4b F4)
     sdbg_inherit_min_count: bool = True # partial3 B: a graph rebuilt at a larger ell (refine / harvest / thread) keeps min_count >=
                                         # its parent's (D drops with ell; Echinopora: 4 -> 2 re-admitted error arms). False = old
+    sdbg_ec: str = "hifiasm"            # hifiasm --write-ec before sDBG only; "off" is the byte-for-byte legacy path
+    ec_min_reads: int = 3               # minimum corrected reads worth assembling
+
+    # --- candidate arbitration (D-arb) ---
+    arb_sources: str = "sdbg,seed,flye"
+    arb_span_min: int = 2
+    arb_consist_min: float = 0.90
+    arb_span_cap: int = 5
+    arb_max_tries: int = 3
 
     # --- mt identification (5.4, 6.2) ---
     gene_min_node_len: int = 300
@@ -363,6 +372,13 @@ STAGE_OWN_FIELDS: dict = {
         # core/canon.py
         "canon_skip_clean", "canon_passes", "canon_stable_tol"}),
 }
+
+# D-err is run immediately before the core sDBG.  D-arb is wholly owned by
+# core; listing the fields explicitly also keeps the AST stage-hash audit
+# honest when new callers are added.
+STAGE_OWN_FIELDS["core"] = STAGE_OWN_FIELDS["core"] | frozenset({
+    "sdbg_ec", "ec_min_reads", "arb_sources", "arb_span_min",
+    "arb_consist_min", "arb_span_cap", "arb_max_tries"})
 
 # Fields in no stage hash, with the reason they cannot change a cached stage's result.
 NO_RESULT_FIELDS: dict = {

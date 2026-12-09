@@ -292,32 +292,61 @@ def _foreign_probe(p: Params, wd):
     return ForeignProbe(p, Path(wd) / "foreign")
 
 
-def _core(run: Run, reads: str, assembler: str, comps_cache: dict, outjson: Path, terminal: str | None):
+def _core(run: Run, reads: str, assembler: str, comps_cache: dict, outjson: Path, terminal: str | None,
+          seed_info: dict | None = None):
     p = run.p
     wd = run.work / "core"
     names, ing, gi_rows = None, {}, None
     warns: list = []
     graph = {"written": False, "reason": f"terminal:{terminal}" if terminal else ""}
+    ec_info = {"ec": "off"} if p.sdbg_ec == "off" else {}
+    arb_info = None
     if terminal:
         rs = paths.RepliconSet()
         dec = dc.decide(rs, p, has_reads=False, terminal=terminal)
         reps = []
     else:
-        comps = comps_cache.get("comps")
+        # D-err: corrected reads feed only graph construction/thread rescue.
+        # Candidate evidence, variants, replicons and final polish below all
+        # continue to use the original recruited FASTQ (`reads`).
+        from mtasm.reads import ec
+        ec_reads, ec_info = ec.correct(reads, p, wd / "ec")
+        asm_reads = ec_reads or reads
+        comps = comps_cache.get("comps") if ec_reads is None and p.sdbg_ec == "off" else None
         if comps is None:
             with prof.seg("core.sdbg"):
-                comps = sg.assemble([r.seq for r in read_fastx(reads)], p)
+                comps = sg.assemble([r.seq for r in read_fastx(asm_reads)], p)
         span_info: dict = {}
         with prof.seg("core.thread_paths"):
             results = th.thread_assembly(comps, p)
             if p.repeat_mask != "off":                # DESIGN_repeat_span: lowcx-masked rerun / repfill (sdbg/bridge.py)
                 from mtasm.sdbg import bridge
-                results, span_info = bridge.rescue(results, lambda: [r.seq for r in read_fastx(reads)], p)
+                results, span_info = bridge.rescue(results, lambda: [r.seq for r in read_fastx(asm_reads)], p)
             cands, unres = paths.candidates_from_sdbg(results, p, reads, wd)
-        with prof.seg("core.replicons_circ"):
-            rs = paths.replicons(cands, reads, p, workdir=wd, unresolved=unres)
-        with prof.seg("core.decide"):
-            dec = dc.decide(rs, p, has_reads=True, foreign_probe=_foreign_probe(p, wd))
+        from mtasm.core import arbitrate as arb
+        with prof.seg("core.arbitrate"):
+            ordered, table = arb.arbitrate(cands, reads, seed_info, p, wd)
+        legacy = bool(table and table[0].get("legacy_sdbg_only"))
+        if legacy:
+            with prof.seg("core.replicons_circ"):
+                rs = paths.replicons(ordered, reads, p, workdir=wd, unresolved=unres)
+            with prof.seg("core.decide"):
+                dec = dc.decide(rs, p, has_reads=True, foreign_probe=_foreign_probe(p, wd))
+            chosen = 0
+        else:
+            def _build(one):
+                xrs = paths.replicons([one], reads, p, workdir=wd, unresolved=unres)
+                xdec = dc.decide(xrs, p, has_reads=True, foreign_probe=_foreign_probe(p, wd))
+                return xrs, xdec
+            rs, dec, chosen = arb.try_ordered(ordered, _build, p)
+            if rs is None:
+                rs = paths.RepliconSet(unresolved=list(unres))
+                dec = dc.decide(rs, p, has_reads=True, terminal="not_found")
+        missing = sorted({x for row in table for x in row.get("arb_source_missing", [])})
+        arb_info = {"winner": ordered[chosen].id if ordered and chosen >= 0 else None,
+                    "winner_rank": chosen + 1 if chosen >= 0 else None, "candidates": table}
+        if missing:
+            arb_info["arb_source_missing"] = missing
         reps = dec.mt_circles + dec.mt_partial
         for r in reps:                                # bridge repfill / repeat_unspanned records -> variants.tsv rows
             for q in r.best.repeat_fill:
@@ -355,6 +384,9 @@ def _core(run: Run, reads: str, assembler: str, comps_cache: dict, outjson: Path
            "reasons": list(dec.reasons) + (["platform_experimental:ONT"] if p.platform == "ONT" else [])
            + (["repeat_len_heterogeneous"] if het else []), "replicons": [_rep_dict(r, names, ing) for r in allr], "graph": graph, "n_unresolved": dec.n_unresolved,
            "length_warnings": dec.length_warnings, "warnings": warns, "dropped_tiny_circles": dec.dropped_tiny}
+    res["ec"] = ec_info
+    if arb_info is not None:
+        res["arbitration"] = arb_info
     if not terminal and span_info:
         res["repeat_span"] = span_info
     atomic_write(outjson, json.dumps(res))
@@ -765,7 +797,7 @@ def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=F
                     st = run.stage("core", [rec_fq] if not terminal else [], [cj])
                     if terminal:
                         st.params_hash += "|" + terminal
-                    run.timed("core", lambda: _core(run, rec_fq, assembler, cache, cj, terminal), st)
+                    run.timed("core", lambda: _core(run, rec_fq, assembler, cache, cj, terminal, seed), st)
                     if nlim:
                         trig, skipped = _post_core_decision(json.loads(cj.read_text()), p)       # E2 / E4
                         if trig is None:
