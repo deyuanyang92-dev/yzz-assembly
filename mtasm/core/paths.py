@@ -446,25 +446,56 @@ def _shared_ring(gl: list, mt: list, p: Params, workdir=None):
     return {gl[i].id: rid for i, (rid, _) in best.items()}
 
 
-def _containment(lin: list, refs: dict, p: Params, workdir=None) -> dict:
-    """{(index in lin, ref id, strand): query bp aligned at >= redundant_identity} (asm5, primary alignments only)."""
+def _hits(lin: list, refs: dict, p: Params, workdir=None) -> dict:
+    """{(index in lin, ref id, strand): [Paf]} of alignments at >= redundant_identity (asm5, primary alignments only)."""
     pf = circ.map_reads(refs, [c.seq for c in lin], p, preset="asm5", workdir=workdir)
-    cov: dict = {}
+    hits: dict = {}
     for rid, lst in pf.items():
         for a in lst:
             if a.identity >= p.redundant_identity:
-                cov.setdefault((int(a.qname[1:]), rid, a.strand), []).append((a.qstart, a.qend))
-    out = {}
-    for key, iv in cov.items():
-        iv.sort()
-        tot, end = 0, -1
-        for s0, e0 in iv:
-            s0 = max(s0, end)
-            if e0 > s0:
-                tot += e0 - s0
-                end = e0
-        out[key] = tot
-    return out
+                hits.setdefault((int(a.qname[1:]), rid, a.strand), []).append(a)
+    return hits
+
+
+def _union_bp(iv) -> int:
+    """Length of the union of half-open intervals."""
+    tot, end = 0, -1
+    for s0, e0 in sorted(iv):
+        s0 = max(s0, end)
+        if e0 > s0:
+            tot += e0 - s0
+            end = e0
+    return tot
+
+
+def _containment(lin: list, refs: dict, p: Params, workdir=None) -> dict:
+    """{(index in lin, ref id, strand): query bp aligned at >= redundant_identity} (asm5, primary alignments only)."""
+    return {key: _union_bp([(a.qstart, a.qend) for a in al]) for key, al in _hits(lin, refs, p, workdir).items()}
+
+
+def _end_credit(al: list, p: Params) -> list:
+    """Query intervals of one (query, linear host, strand): the alignments plus each query flank of <= overlap_max bp that runs
+    off a host end (its outermost alignment ends <= redundant_end_slack bp from that end). REVIEW_partial3_impl MED-2: a branch
+    unitig shares the host's terminal bases and then continues a few hundred bp (Haliclystus ERR6897437 c2: 1,992 bp on the
+    host start + 248 bp beyond)."""
+    iv = [(a.qstart, a.qend) for a in al]
+    first, last = min(al, key=lambda a: a.qstart), max(al, key=lambda a: a.qend)
+    d0 = first.tstart if first.strand == "+" else first.tlen - first.tend        # host end next to the query start
+    d1 = last.tlen - last.tend if last.strand == "+" else last.tstart            # host end next to the query end
+    if 0 < first.qstart <= p.overlap_max and d0 <= p.redundant_end_slack:
+        iv.append((0, first.qstart))
+    if 0 < last.qlen - last.qend <= p.overlap_max and d1 <= p.redundant_end_slack:
+        iv.append((last.qend, last.qlen))
+    return iv
+
+
+def _foldback(plus: list, minus: list, p: Params) -> bool:
+    """The + and - alignments to one host cover the query head to tail (a hairpin / fold-back branch, Haliclystus ERR6897438
+    c0 / c2): their query spans are not nested and meet or overlap (gap <= redundant_end_slack)."""
+    a = (min(x.qstart for x in plus), max(x.qend for x in plus))
+    b = (min(x.qstart for x in minus), max(x.qend for x in minus))
+    a, b = sorted((a, b))
+    return a[0] < b[0] and a[1] < b[1] and b[0] - a[1] <= p.redundant_end_slack
 
 
 def _redundant(lin: list, rings: list, p: Params, workdir=None) -> set:
@@ -481,7 +512,8 @@ def _redundant_linear(lin: list, p: Params, workdir=None) -> dict:
     """partial3 A (ROOTCAUSE_partial3_opus.md 2, fix 2): {id: host id} of linear candidates contained in a kept linear one.
     Longest first (ties: deeper first); a candidate is redundant when >= redundant_cov of it aligns at >= redundant_identity
     to one kept host on one strand (not doubled: the host is linear) and its depth is below the host's; otherwise it is
-    kept and may host shorter ones. Each host is mapped alone (map_reads keeps primary alignments only, so a candidate never
+    kept and may host shorter ones. REVIEW_partial3_impl MED-2: a flank of <= overlap_max bp running off a host end counts as
+    covered (_end_credit), and the two strands are summed only for a head-to-tail fold-back (_foldback). Each host is mapped alone (map_reads keeps primary alignments only, so a candidate never
     competes with itself). Rings are not touched (_redundant handles containment in mt rings)."""
     out: dict = {}
     if len(lin) < 2:
@@ -493,10 +525,15 @@ def _redundant_linear(lin: list, p: Params, workdir=None) -> dict:
         q = [c for c in order[k + 1:] if c.id not in out and c.depth < h.depth]
         if not q:
             continue
-        cov = _containment(q, {h.id: h.seq}, p, workdir)
-        for (i, _, _), tot in cov.items():
-            if tot >= p.redundant_cov * q[i].length:
-                out.setdefault(q[i].id, h.id)
+        hits = _hits(q, {h.id: h.seq}, p, workdir)
+        for i, c in enumerate(q):
+            plus, minus = hits.get((i, h.id, "+")), hits.get((i, h.id, "-"))
+            ext = {s: _end_credit(al, p) for s, al in (("+", plus), ("-", minus)) if al}
+            tots = [_union_bp(iv) for iv in ext.values()]
+            if plus and minus and _foldback(plus, minus, p):
+                tots.append(_union_bp(ext["+"] + ext["-"]))
+            if tots and max(tots) >= p.redundant_cov * c.length:
+                out.setdefault(c.id, h.id)
     return out
 
 

@@ -32,7 +32,7 @@ def _gene(cid):
 # ------------------------------------------------------------------------------------------------ switches / hashes
 def test_switch_defaults_and_stage_hash():
     assert P.unres_reason_passthrough and P.redundant_linear and P.sdbg_inherit_min_count
-    for f in ("unres_reason_passthrough", "redundant_linear", "sdbg_inherit_min_count"):
+    for f in ("unres_reason_passthrough", "redundant_linear", "sdbg_inherit_min_count", "redundant_end_slack"):
         assert f in STAGE_FIELDS["recruit"] and f in STAGE_FIELDS["core"]
         assert f not in STAGE_FIELDS["seed"]
         q = replace(P, **{f: False})
@@ -88,7 +88,8 @@ def _lin(cid, seq, depth, kind="linear"):
 def _three(g):
     host = _lin("c1", g, 30.0, kind="unresolved_part")
     inner = _lin("c0", g[7800:8900], 0.0)                    # broken piece inside the backbone (Haliclystus c0)
-    itr = _lin("c2", revcomp(g[:2200]), 4.0)                 # ITR fold-back branch: reverse strand of the backbone start
+    itr = _lin("c2", revcomp(g[:1992]) + _rand(248, 98), 4.0)  # branch as in Haliclystus ERR6897437 c2: the backbone start
+                                                              # (reverse strand) and 248 bp running off it
     far = _lin("c3", _rand(2500, 99), 0.0)                   # unrelated: never redundant
     return [host, inner, itr, far]
 
@@ -128,6 +129,68 @@ def test_A_containment_threshold_and_host_kept():
     red = paths._redundant_linear([host, mid, tiny, half], P)
     assert red == {"c0": "c1", "c2": "c1"}
     assert paths._redundant_linear([host, mid, tiny, half], replace(P, redundant_cov=1.1)) == {}
+
+
+def test_A_overhang_off_a_host_end_is_covered():
+    """MED-2: a flank <= overlap_max that runs off a host end counts as covered; off the middle of the host, or longer than
+    overlap_max, it does not."""
+    g = _rand(12000, 24)
+    host = _lin("h", g, 30.0)
+    start = _lin("a", _rand(240, 1) + g[:2000], 1.0)                  # + strand, flank before the host start
+    end_rc = _lin("b", revcomp(g[-2000:] + _rand(240, 2)), 1.0)       # - strand, flank after the host end
+    mid = _lin("c", g[5000:7000] + _rand(240, 3), 1.0)                # flank off the middle: a different molecule, kept
+    long_ = _lin("d", _rand(1200, 4) + g[:3000], 1.0)                 # flank 1200 > overlap_max: kept
+    red = paths._redundant_linear([host, start, end_rc, mid, long_], P)
+    assert red == {"a": "h", "b": "h"}
+    assert paths._redundant_linear([host, start, end_rc], replace(P, overlap_max=0)) == {}     # mutation: no end credit
+
+
+def test_A_foldback_sums_both_strands_only_head_to_tail():
+    """MED-2: a hairpin branch (+ and - halves meeting on the query) sums both strands; an inverted piece nested inside a +
+    alignment (an inversion variant) does not."""
+    g = _rand(12000, 25)
+    host = _lin("h", g, 30.0)
+    hairpin = _lin("a", revcomp(g[3000:3700]) + g[3700:4400], 1.0)   # - half then + half, joined at host 3700
+    inv = _lin("b", g[6000:6800] + revcomp(g[6800:7200]) + g[7200:8000], 1.0)
+    red = paths._redundant_linear([host, hairpin, inv], P)
+    assert red == {"a": "h"}
+    hp = paths._hits([hairpin], {"h": g}, P)
+    assert {k[2] for k in hp} == {"+", "-"}                            # both strands really aligned (the fold rule was needed)
+    assert all(paths._union_bp([(a.qstart, a.qend) for a in v]) < P.redundant_cov * hairpin.length for v in hp.values())
+
+
+_BENCH = Path(os.environ.get("MTASM_BENCH", "hifimt_bench")) / "ceshi_eval/runs/mtasm"
+
+
+def _graph_cands(s):
+    """Linear candidates of an old run as they entered replicons(): unpolished, unrotated mito.gfa segments (paths.tsv maps
+    cand_id -> seg) with candidates.tsv depths. final_mt.fa is polished and rotated to COX1 (host ends moved), so not used."""
+    import csv
+    d = _BENCH / s / "work/out"
+    seg = {}
+    for line in open(d / f"graph/{s}.mito.gfa"):
+        f = line.rstrip("\n").split("\t")
+        if f[0] == "S":
+            seg[f[1]] = f[2]
+    dep = {r["id"]: float(r["depth"]) for r in csv.DictReader(open(d / "candidates.tsv"), delimiter="\t")}
+    rows = csv.DictReader((x for x in open(d / f"graph/{s}.mito.paths.tsv") if not x.startswith("#")), delimiter="\t")
+    out = []
+    for r in rows:
+        sq = seg[r["segs"].rstrip("+-")]
+        out.append(PathCand(id=r["cand_id"], seq=sq, length=len(sq), kind=r["kind"], depth=dep[r["cand_id"]], source="sdbg"))
+    return out
+
+
+@pytest.mark.needs_bench
+@pytest.mark.parametrize("s,want", [("ERR6897437", {"c0", "c2", "c3"}), ("ERR6897438", {"c0", "c2"})])
+def test_A_haliclystus_real_fragments_are_redundant(s, want):
+    if not (_BENCH / s / "work/out/graph" / f"{s}.mito.paths.tsv").exists():
+        pytest.skip(f"{s} old run not available (MTASM_BENCH)")
+    cands = _graph_cands(s)
+    red = paths._redundant_linear(cands, P)
+    assert set(red) == want and set(red.values()) == {"c1"}            # only the branches; the 18 kb backbone c1 is kept
+    if s == "ERR6897437":                                              # mutation: without the end credit c2 (248 bp off) stays
+        assert "c2" not in paths._redundant_linear(cands, replace(P, overlap_max=0))
 
 
 # ------------------------------------------------------------------------------------------------ B min_count inheritance
@@ -170,21 +233,90 @@ def test_B_every_rebuild_path_passes_parent_min_count(monkeypatch, on):
     def spy(*a, **k):
         g = real(*a, **k)
         floor = k.get("min_count_floor", a[7] if len(a) > 7 else 0)
-        calls.append((g.ell, floor, g.min_count))
+        calls.append((g.ell, floor, g.min_count, g.min_count_own))
         return g
     monkeypatch.setattr(sg, "build_sdbg", spy)
     comps = sg.assemble(_theta_reads(), p)
     assert any(c.branches for c in comps) or any(c.origin != "base" for c in comps)
-    n_asm = len(calls)
+    assert calls                                  # refine / harvest rebuilt at larger ell
     th.thread_assembly(comps, p)
-    assert n_asm > 0                              # refine / harvest rebuilt at larger ell
-    assert calls                                  # (thread rebuilds may add more)
     ell0 = p.sdbg_ell[0]
-    assert all(ell > ell0 for ell, _, _ in calls)
+    assert all(c[0] > ell0 for c in calls)
     if on:
-        assert all(floor >= p.min_abs and mc >= floor for _, floor, mc in calls)
+        assert calls[0][1] >= p.min_abs           # the first rebuild carries the parent's min_count
+        for k, (ell, floor, mc, own) in enumerate(calls):
+            if floor:
+                assert mc == max(own, floor)
+            else:                                 # MED-1: a floor-free rebuild only right after a binding floored one, same ell
+                pe, pf, pm, po = calls[k - 1]
+                assert k > 0 and pe == ell and pf > 0 and pm > po
     else:
-        assert all(floor == 0 for _, floor, _ in calls)
+        assert all(c[1] == 0 for c in calls)
+
+
+def test_B_rebuild_variants_keeps_floor_free_graph_when_floor_binds():
+    """MED-1: [floored] when the floor does not bind (identical graph, no second build), [floored, floor-free] when it binds."""
+    built = []
+
+    def build(f):
+        built.append(f)
+        return SimpleNamespace(min_count=max(3, f), min_count_own=3)
+    assert len(sg.rebuild_variants(build, SimpleNamespace(min_count=2), P)) == 1 and built == [2]
+    built.clear()
+    gs = sg.rebuild_variants(build, SimpleNamespace(min_count=6), P)
+    assert built == [6, 0] and [g.min_count for g in gs] == [6, 3]
+    built.clear()
+    assert len(sg.rebuild_variants(build, SimpleNamespace(min_count=6), replace(P, sdbg_inherit_min_count=False))) == 1
+    assert built == [0]
+
+
+def _family_reads(L, frac):
+    """REVIEW_partial3_impl_opus.md MED-1 (mix2.py): main ring 15.5 kb at 200x and a 6.5 kb minor ring sharing 1.5 kb, error-free
+    reads of length L. The inherited floor alone lost rings here that the old per-ell min_count kept."""
+    def rnd_reads(ring, depth, seed):
+        r = random.Random(seed)
+        rr, out = ring + ring, []
+        for _ in range(int(depth * len(ring) / L)):
+            i = r.randrange(len(ring))
+            s = rr[i:i + L]
+            out.append(s if r.random() < .5 else revcomp(s))
+        return out
+    C = _rand(1500, 7)
+    return rnd_reads(C + _rand(14000, 8), 200, 10) + rnd_reads(C + _rand(5000, 9), 200 * frac, 11)
+
+
+def _rings(reads, p):
+    return sorted(r.length for r in th.thread_assembly(sg.assemble(reads, p), p) if r.status in ("ring", "resolved"))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("L,frac,want", [(3500, 0.12, [15500]), (3500, 0.2, [15500]), (3500, 0.25, [6500, 15500]),
+                                         (3500, 0.3, [6500, 15500]), (4500, 0.14, [6500, 15500]), (4500, 0.18, [6500, 15500])])
+def test_B_inherited_floor_never_loses_a_ring(L, frac, want):
+    """MED-1 regression: with the switch on, the rings equal the old (switch off) ones."""
+    reads = _family_reads(L, frac)
+    old = _rings(reads, replace(P, sdbg_inherit_min_count=False))
+    assert old == want
+    assert _rings(reads, P) == old
+
+
+def test_B_refine_falls_back_to_floor_free_rebuild():
+    """MED-1 refine: a floored rebuild that is rejected (here: the floor kills the component, F4 retention ~0) is retried
+    without the floor, so refine gives the old answer (ring A R B R with a 0.9 kb repeat closes at ell 16)."""
+    A, R, B = _rand(6000, 1), _rand(900, 2), _rand(5000, 3)
+    ring = A + R + B + R
+    rr = ring + ring
+    seqs = [rr[i:i + 3000] if (i // 60) % 2 == 0 else revcomp(rr[i:i + 3000]) for i in range(0, len(ring), 60)]
+    sk = sg.sketch_many(seqs, P.sync_k, P.sync_s, P.sync_delta)
+    out = {}
+    for on in (False, True):
+        p = replace(P, sdbg_inherit_min_count=on)
+        g = sg.build_sdbg(seqs, p, p.sdbg_ell[0], None, sk)
+        c = next(x for x in g.components() if x.branches)
+        if on:
+            g.min_count = 1000                     # a parent min_count far above anything the child can keep
+        out[on] = [(x.ell, x.cyclic, x.total_len) for x in sg._refine(c, seqs, sk, p, None, 1)]
+    assert out[False] == [(16, True, len(ring))] == out[True]
 
 
 def test_B_first_ell_graph_has_no_floor():

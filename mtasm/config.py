@@ -174,6 +174,8 @@ class Params:
     redundant_cov: float = 0.95
     redundant_linear: bool = True       # partial3 A: a linear mt candidate contained (redundant_cov / redundant_identity) in a longer,
                                         # deeper linear candidate that is kept is redundant too (S9 F only checked rings). False = old
+    redundant_end_slack: int = 50       # REVIEW_partial3_impl MED-2: an alignment ending <= this many bp from a linear host end lets
+                                        # a query flank <= overlap_max run off that end; also the gap allowed at a +/- fold-back junction
     unres_reason_passthrough: bool = True   # partial3 A: unresolved_part candidates carry the thread failure reason (no_unique_start,
                                             # multi_cycle, ...; repeat_conflict when repeats failed to pair). False = always repeat_conflict
     minicircle_shared_len: int = 1000
@@ -282,7 +284,7 @@ STAGE_OWN_FIELDS: dict = {
         "gene_min_node_len", "cand_min_len", "depth_min_mapq", "het_min", "het_min_reads", "het_sv_len_tol", "het_window",
         "sv_isoform_freq", "sv_min_len", "join_k", "join_min_len", "join_min_votes", "join_overlap_max",
         "minicircle_depth_range", "minicircle_shared_identity", "minicircle_shared_len", "redundant_cov", "redundant_identity",
-        "redundant_linear", "unres_reason_passthrough",
+        "redundant_linear", "redundant_end_slack", "unres_reason_passthrough",
         # core/circ.py (all of it: paths calls into circ)
         "overlap_min", "overlap_max", "overlap_identity", "tandem_min_copies", "tandem_identity", "span_anchor",
         "span_min_reads", "clip_conflict_frac", "rotate_pad", "end_pileup_min", "end_pileup_frac", "end_pileup_window",

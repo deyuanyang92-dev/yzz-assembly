@@ -90,6 +90,7 @@ class SDBG:
         self.wdir = np.empty(0, np.int8)
         self.cnt = np.empty(0, np.int64)
         self.alive = np.empty(0, bool)
+        self.min_count_own = p.min_abs          # min_count without the floor (rebuild_variants: is the floor binding?)
         self.min_count = max(p.min_abs, self.min_count_floor)
         if nW <= 0:
             return
@@ -119,7 +120,8 @@ class SDBG:
             _, fi = np.unique(key[valid], return_index=True)
             self.node_first = vi[fi]
         self.depth_est = D
-        self.min_count = max(p.min_abs, int(round(p.rel_min * D)), self.min_count_floor)
+        self.min_count_own = max(p.min_abs, int(round(p.rel_min * D)))
+        self.min_count = max(self.min_count_own, self.min_count_floor)
         self.wnode, self.wdir, self.cnt = wnode, wdir, cnt
         self.Nn = len(cnt)
         self.alive = cnt >= self.min_count
@@ -379,6 +381,21 @@ def rebuild_floor(parent: "SDBG", p: Params) -> int:
     return int(parent.min_count) if p.sdbg_inherit_min_count else 0
 
 
+def floor_binds(g: "SDBG") -> bool:
+    """True when g's min_count was raised by its floor, i.e. a build without the floor would differ (REVIEW_partial3_impl MED-1)."""
+    return g.min_count > g.min_count_own
+
+
+def rebuild_variants(build, parent: "SDBG", p: Params) -> list:
+    """REVIEW_partial3_impl_opus.md MED-1: the inherited floor is an absolute count that does not scale with ell (longer windows
+    are spanned by fewer reads), so on its own it can drop low-copy rings the old per-ell min_count kept. build(floor) -> SDBG.
+    Returns [graph with the parent's floor] plus, when that floor binds, [graph without it] (the old graph): callers keep the
+    results of both. Switch off: [build(0)] (old behaviour)."""
+    f = rebuild_floor(parent, p)
+    g2 = build(f)
+    return [g2, build(0)] if f and floor_binds(g2) else [g2]
+
+
 def _synset(comp: Component) -> set:
     """Syncmer hashes on the unitig paths of a component (independent of ell, so comparable across scales)."""
     return comp.sdbg._path_syn([o for u in comp.uids for o in comp.sdbg.uts[u].path])
@@ -389,10 +406,27 @@ def _refine(comp: Component, seqs, sk, p: Params, depth, level: int, acc: list |
     if comp.resolved or level >= len(p.sdbg_ell) or not comp.reads:
         return [comp]
     ids = sorted(comp.reads)
-    g2 = build_sdbg([seqs[i] for i in ids], p, p.sdbg_ell[level], depth, [sk[i] for i in ids], ids, comp.sdbg.counter,
-                    rebuild_floor(comp.sdbg, p))
+
+    def mk(floor):
+        return build_sdbg([seqs[i] for i in ids], p, p.sdbg_ell[level], depth, [sk[i] for i in ids], ids, comp.sdbg.counter, floor)
+    floor = rebuild_floor(comp.sdbg, p)
+    g2 = mk(floor)
+    ok, comps2 = _refine_accept(comp, g2, p)
+    if not ok and floor and floor_binds(g2):      # MED-1: the floored rebuild is rejected -> decide on the old (floor-free) one
+        g2 = mk(0)
+        ok, comps2 = _refine_accept(comp, g2, p)
     if acc is not None:
         acc.append(g2)
+    if ok:
+        out = []
+        for c in comps2:
+            out += _refine(c, seqs, sk, p, depth, level + 1, acc)
+        return out
+    return [comp]
+
+
+def _refine_accept(comp: Component, g2: "SDBG", p: Params):
+    """(accepted, components of g2): branches drop, dead ends do not grow and F4 syncmer retention >= sdbg_scale_keep_frac."""
     comps2 = g2.components()
     # only sub-components with real support count in the branch comparison (noise shards must not veto a good rebuild)
     real = [c for c in comps2 if len(c.reads) >= g2.min_count] or comps2
@@ -402,12 +436,7 @@ def _refine(comp: Component, seqs, sk, p: Params, depth, level: int, acc: list |
     par = _synset(comp)
     kept = set().union(*[_synset(c) for c in comps2]) & par if comps2 else set()
     keep = len(kept) / max(1, len(par))
-    if br2 < comp.branches and keep >= p.sdbg_scale_keep_frac and dead2 <= comp.dead_ends:
-        out = []
-        for c in comps2:
-            out += _refine(c, seqs, sk, p, depth, level + 1, acc)
-        return out
-    return [comp]
+    return br2 < comp.branches and keep >= p.sdbg_scale_keep_frac and dead2 <= comp.dead_ends, comps2
 
 
 def _is_dup(a, sa, b, sb, p: Params) -> bool:
@@ -445,17 +474,19 @@ def assemble(reads, p: Params | None = None, depth=None) -> list:
         if p.sdbg_harvest and c.reads:
             ids = sorted(c.reads)
             for ell in p.sdbg_ell[1:]:
-                g2 = build_sdbg([seqs[i] for i in ids], p, ell, depth, [sk[i] for i in ids], ids, g.counter,
-                                rebuild_floor(g, p))
-                acc.append(g2)
-                for s_ in g2.components():
-                    if not s_.cyclic or len(s_.reads) < max(g2.min_count, p.sdbg_harvest_min_reads):
-                        continue
-                    ss = _synset(s_)
-                    if any(_is_dup(s_, ss, h, hs, p) for h, hs in zip(harvested, hsyn)):
-                        continue
-                    harvested.append(s_)
-                    hsyn.append(ss)
+                # MED-1: rings of the floored and (when the floor binds) the floor-free rebuild are pooled, duplicates dropped
+                gs = rebuild_variants(lambda f: build_sdbg([seqs[i] for i in ids], p, ell, depth, [sk[i] for i in ids], ids,
+                                                           g.counter, f), g, p)
+                acc.append(gs[-1])          # removed-branch report: the floor-free graph when built (= old report), no double count
+                for g2 in gs:
+                    for s_ in g2.components():
+                        if not s_.cyclic or len(s_.reads) < max(g2.min_count, p.sdbg_harvest_min_reads):
+                            continue
+                        ss = _synset(s_)
+                        if any(_is_dup(s_, ss, h, hs, p) for h, hs in zip(harvested, hsyn)):
+                            continue
+                        harvested.append(s_)
+                        hsyn.append(ss)
         res = _refine(c, seqs, sk, p, depth, 1, acc)
         keep_res = []
         for r in res:
