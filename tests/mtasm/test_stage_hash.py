@@ -28,7 +28,7 @@ MODULE_STAGES = {
     "sdbg/graph.py": CORE_ALGO, "sdbg/thread.py": CORE_ALGO, "walks.py": CORE_ALGO, "sdbg/syncmer.py": CORE_ALGO, "sdbg/spell.py": CORE_ALGO,
     "copynum.py": CORE_ALGO, "core/paths.py": CORE_ALGO, "core/circ.py": CORE_ALGO, "core/repcheck.py": CORE_ALGO,
     "asm/flye.py": ("flye",),
-    "core/graphcand.py": ("core",), "core/decide.py": ("core",), "core/polish.py": ("core",), "core/canon.py": ("core",),
+    "core/graphcand.py": ("core",), "core/decide.py": ("core",), "core/foreign.py": ("core",), "core/polish.py": ("core",), "core/canon.py": ("core",),
     "core/copynum.py": ("core",), "core/model.py": ("core",), "contigs/screen.py": ("core",), "core/screen.py": ("core",), "contigs/load.py": ("core",),
     "contigs/graphout.py": ("core",), "pipeline.py": ("core",),
     "export/writer.py": (UNSTAGED,), "export/annot.py": (UNSTAGED,), "export/mitofinder.py": (UNSTAGED,),

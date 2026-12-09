@@ -66,15 +66,28 @@ def no_reads_run(run_status: dict) -> bool:
     return (run_status.get("evidence") or {}).get("evidence") == NO_READS_EVIDENCE
 
 
+def _detail(r: dict) -> str:
+    """candidates.tsv 'detail': F1-F3 numbers of a foreign_mt / redundant-by-containment replicon, else '-'."""
+    d = r.get("foreign")
+    if not d:
+        return "-"
+    from mtasm.core.foreign import evidence_text as fx_text
+    s = fx_text(d) if "F1_cov" in d else ""
+    if d.get("contained_in"):
+        s += f"{';' if s else ''}contained_in={d['contained_in']};cover={d.get('cover')};identity={d.get('identity')}"
+    return s or "-"
+
+
 def write_tables(out, reps: list[dict], no_reads: bool = False) -> None:
     out = Path(out)
+    has_detail = any(r.get("foreign") for r in reps)       # the column exists only when there is something to say (off = old layout)
     with open(out / "candidates.tsv", "w") as f:
         f.write("id\trole\tverdict\treason\tlength\tdepth\trel_copy\tcircular\tmethod\tspan_reads\trepcheck\tgene_completeness"
-                "\tevidence\n")
+                "\tevidence" + ("\tdetail" if has_detail else "") + "\n")
         for r in reps:
             f.write("\t".join(str(x) for x in (r["id"], r["role"], r["verdict"], r["reason"], r["length"], r["depth"], r["rel_copy"],
                                               r["circular"], r["method"], r["span_reads"], r["repcheck"], gene_text(r["gene_completeness"]),
-                                              evidence_text(r, no_reads))) + "\n")
+                                              evidence_text(r, no_reads), *([_detail(r)] if has_detail else []))) + "\n")
     with open(out / "variants.tsv", "w") as f:
         f.write("replicon\tpos\tref\talt\tfreq\treads\ttype\n")
         for r in reps:
