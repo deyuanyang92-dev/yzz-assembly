@@ -98,7 +98,7 @@ def thread_component(c, p: Params | None = None) -> ThreadResult:
     """Thread one component. A cyclic unitig is already a ring; a branch-free linear one stays as it is. A branching
     component is tried at its own ell, then rebuilt from its reads at every larger ell (the repeat must fit a window or be
     spanned by reads); the first resolved attempt wins, otherwise the attempt with the fewest unresolved repeats is kept."""
-    from mtasm.sdbg.graph import build_sdbg
+    from mtasm.sdbg.graph import build_sdbg, rebuild_floor
     p = p or Params()
     if c.cyclic:
         return ThreadResult("ring", ell=c.ell, length=c.total_len, comp=c)
@@ -110,7 +110,8 @@ def thread_component(c, p: Params | None = None) -> ThreadResult:
         loc = {rid: i for i, rid in enumerate(g.read_ids)}
         ids = sorted(c.reads)
         for ell in [e for e in p.sdbg_ell if e > c.ell]:
-            g2 = build_sdbg([g.seqs[loc[i]] for i in ids], p, ell, None, [g.sk[loc[i]] for i in ids], ids, g.counter)
+            g2 = build_sdbg([g.seqs[loc[i]] for i in ids], p, ell, None, [g.sk[loc[i]] for i in ids], ids, g.counter,
+                            rebuild_floor(g, p))
             cs = [x for x in g2.components() if len(x.reads) >= max(g2.min_count, 3)]
             if not cs:
                 continue

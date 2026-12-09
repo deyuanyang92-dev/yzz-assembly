@@ -571,5 +571,5 @@ def candidates_from_graph(g, p: Params, reads=None, workdir=None) -> tuple:
         ent["reason"] = res.reason or "repeat_conflict"
         ent["thread_unresolved"] = res.unresolved
         unres.append(ent)
-        _parts(G, I, p, "repeat_conflict", cands)
+        _parts(G, I, p, ent["reason"] if p.unres_reason_passthrough else "repeat_conflict", cands)     # partial3 A
     return cands, unres

@@ -76,6 +76,8 @@ class Params:
     sdbg_harvest_cover: float = 0.95    # F1: leftover hub is dropped if >= this fraction of its syncmers lie in harvested rings
     sdbg_rounds: int = 5            # max tip/bubble clean-up rounds
     sdbg_scale_keep_frac: float = 0.9   # accept a larger ell only if >= this fraction of the parent's syncmers survive in the children (S4b F4)
+    sdbg_inherit_min_count: bool = True # partial3 B: a graph rebuilt at a larger ell (refine / harvest / thread) keeps min_count >=
+                                        # its parent's (D drops with ell; Echinopora: 4 -> 2 re-admitted error arms). False = old
 
     # --- mt identification (5.4, 6.2) ---
     gene_min_node_len: int = 300
@@ -170,6 +172,10 @@ class Params:
     screen_max: int = 60_000
     redundant_identity: float = 0.99
     redundant_cov: float = 0.95
+    redundant_linear: bool = True       # partial3 A: a linear mt candidate contained (redundant_cov / redundant_identity) in a longer,
+                                        # deeper linear candidate that is kept is redundant too (S9 F only checked rings). False = old
+    unres_reason_passthrough: bool = True   # partial3 A: unresolved_part candidates carry the thread failure reason (no_unique_start,
+                                            # multi_cycle, ...; repeat_conflict when repeats failed to pair). False = always repeat_conflict
     minicircle_shared_len: int = 1000
     minicircle_shared_identity: float = 0.95
     minicircle_depth_range: tuple = (0.1, 10.0)
@@ -269,13 +275,14 @@ STAGE_OWN_FIELDS: dict = {
         "sync_k", "sync_s", "sync_delta", "sdbg_ell", "min_abs", "rel_min", "tip_len_mult", "tip_rel", "bubble_rel",
         "bubble_collapse_homologous", "bubble_len_tol_abs", "bubble_len_tol_rel", "sdbg_depth_top_bp", "sdbg_depth_top_min",
         "bubble_min_shared", "bubble_min_interior", "sdbg_harvest", "sdbg_harvest_min_reads", "sdbg_dup_jaccard",
-        "sdbg_dup_len_tol", "sdbg_harvest_cover", "sdbg_rounds", "sdbg_scale_keep_frac",
+        "sdbg_dup_len_tol", "sdbg_harvest_cover", "sdbg_rounds", "sdbg_scale_keep_frac", "sdbg_inherit_min_count",
         # sdbg/thread.py, copynum.py
         "min_thread", "conflict_frac", "thread_min_rel_depth", "thread_max_steps_mult",
         # core/paths.py
         "gene_min_node_len", "cand_min_len", "depth_min_mapq", "het_min", "het_min_reads", "het_sv_len_tol", "het_window",
         "sv_isoform_freq", "sv_min_len", "join_k", "join_min_len", "join_min_votes", "join_overlap_max",
         "minicircle_depth_range", "minicircle_shared_identity", "minicircle_shared_len", "redundant_cov", "redundant_identity",
+        "redundant_linear", "unres_reason_passthrough",
         # core/circ.py (all of it: paths calls into circ)
         "overlap_min", "overlap_max", "overlap_identity", "tandem_min_copies", "tandem_identity", "span_anchor",
         "span_min_reads", "clip_conflict_frac", "rotate_pad", "end_pileup_min", "end_pileup_frac", "end_pileup_window",

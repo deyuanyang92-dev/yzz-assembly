@@ -12,6 +12,9 @@ from mtasm.core import circ
 from mtasm.core.paths import RepliconSet
 
 TERMINAL = ("foreign_only", "numt_only", "not_found", "resource_limit", "error")
+# partial3 A: thread failure reasons an unresolved_part may carry (walks.resolve_walks, sdbg/thread.thread_sdbg) when
+# Params.unres_reason_passthrough is on; kept as they are instead of being folded into linear_or_broken.
+THREAD_REASONS = ("no_unique_start", "dead_end", "no_pair", "walk_cap", "hairpin", "multi_cycle", "unspellable")
 KIND = {"complete": "circles", "complete_with_partial": "circles+genes", "partial": "genes"}
 
 
@@ -135,7 +138,8 @@ def decide(rs: RepliconSet, p: Params | None = None, has_reads: bool = True, ter
             d.excluded.append(r)
             continue
         r.verdict = "partial"
-        if r.reason not in ("linear_molecule", "broken", "linear_or_broken", "annotated_only", "low_depth", "repeat_conflict", "circ_unverified"):
+        if r.reason not in ("linear_molecule", "broken", "linear_or_broken", "annotated_only", "low_depth", "repeat_conflict", "circ_unverified") \
+                and r.reason not in THREAD_REASONS:
             r.reason = "linear_or_broken"
         d.mt_partial.append(r)
     for r in rs.unassigned:

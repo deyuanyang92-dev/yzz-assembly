@@ -72,7 +72,8 @@ def _circ_or_linear(cid, seq, depth, p: Params, source, steps=None, min_len=None
 def candidates_from_sdbg(results, p: Params, reads=None, workdir=None):
     """results: thread_assembly() output. Returns (cands, unresolved). ring / resolved -> circular candidates; every branch-free
     linear unitig >= cand_min_len -> circular (terminal overlap / tandem) or linear candidate (S9 D); unitigs of unresolved components
-    -> linear candidates kind unresolved_part with reason repeat_conflict (S9 B: never a silent not_found). With reads, linear
+    -> linear candidates kind unresolved_part with the thread failure reason (partial3 A, p.unres_reason_passthrough; repeat_conflict when
+    the switch is off) (S9 B: never a silent not_found). With reads, linear
     fragments are joined by terminal overlap (join_linear, S9 E)."""
     from mtasm.sdbg.spell import spell_unitig
     cands, unres = [], []
@@ -99,12 +100,13 @@ def candidates_from_sdbg(results, p: Params, reads=None, workdir=None):
                     cands.append(x)
         elif r.status == "unresolved":
             unres.append({"ell": r.ell, "reason": r.reason, "n_unresolved": len(r.unresolved), "length": c.total_len if c else 0})
+            why = (r.reason or "repeat_conflict") if p.unres_reason_passthrough else "repeat_conflict"
             if c is not None:
                 for u in c.uids:
                     seq = spell_unitig(c.sdbg, u)
                     if seq and len(seq) >= p.cand_min_len:
                         cands.append(PathCand(id=f"c{len(cands)}", seq=seq, length=len(seq), steps=[(u, 0)], kind="unresolved_part",
-                                              depth=c.sdbg.uts[u].depth, source="sdbg", reason="repeat_conflict",
+                                              depth=c.sdbg.uts[u].depth, source="sdbg", reason=why,
                                               segs=[(f"{c.sdbg.tag}.{u}", "+")]))
     if reads is not None:
         cands = join_linear(cands, reads, p, workdir)
@@ -444,20 +446,16 @@ def _shared_ring(gl: list, mt: list, p: Params, workdir=None):
     return {gl[i].id: rid for i, (rid, _) in best.items()}
 
 
-def _redundant(lin: list, rings: list, p: Params, workdir=None) -> set:
-    """Ids of linear candidates contained in an mt ring: aligned (asm5, doubled ring) fraction >= redundant_cov at >= redundant_identity.
-    Phase 1 #2 (REVIEW_arch_codex HIGH 2): the fraction is counted per (ring, strand), never summed across rings: a linear piece
-    whose halves match two different rings is contained in neither and is kept."""
-    if not lin or not rings:
-        return set()
-    pf = circ.map_reads({r.id: r.best.seq * 2 for r in rings}, [c.seq for c in lin], p, preset="asm5", workdir=workdir)
+def _containment(lin: list, refs: dict, p: Params, workdir=None) -> dict:
+    """{(index in lin, ref id, strand): query bp aligned at >= redundant_identity} (asm5, primary alignments only)."""
+    pf = circ.map_reads(refs, [c.seq for c in lin], p, preset="asm5", workdir=workdir)
     cov: dict = {}
     for rid, lst in pf.items():
         for a in lst:
             if a.identity >= p.redundant_identity:
                 cov.setdefault((int(a.qname[1:]), rid, a.strand), []).append((a.qstart, a.qend))
-    out = set()
-    for (i, _, _), iv in cov.items():
+    out = {}
+    for key, iv in cov.items():
         iv.sort()
         tot, end = 0, -1
         for s0, e0 in iv:
@@ -465,8 +463,40 @@ def _redundant(lin: list, rings: list, p: Params, workdir=None) -> set:
             if e0 > s0:
                 tot += e0 - s0
                 end = e0
-        if tot >= p.redundant_cov * lin[i].length:
-            out.add(lin[i].id)
+        out[key] = tot
+    return out
+
+
+def _redundant(lin: list, rings: list, p: Params, workdir=None) -> set:
+    """Ids of linear candidates contained in an mt ring: aligned (asm5, doubled ring) fraction >= redundant_cov at >= redundant_identity.
+    Phase 1 #2 (REVIEW_arch_codex HIGH 2): the fraction is counted per (ring, strand), never summed across rings: a linear piece
+    whose halves match two different rings is contained in neither and is kept."""
+    if not lin or not rings:
+        return set()
+    cov = _containment(lin, {r.id: r.best.seq * 2 for r in rings}, p, workdir)
+    return {lin[i].id for (i, _, _), tot in cov.items() if tot >= p.redundant_cov * lin[i].length}
+
+
+def _redundant_linear(lin: list, p: Params, workdir=None) -> dict:
+    """partial3 A (ROOTCAUSE_partial3_opus.md 2, fix 2): {id: host id} of linear candidates contained in a kept linear one.
+    Longest first (ties: deeper first); a candidate is redundant when >= redundant_cov of it aligns at >= redundant_identity
+    to one kept host on one strand (not doubled: the host is linear) and its depth is below the host's; otherwise it is
+    kept and may host shorter ones. Each host is mapped alone (map_reads keeps primary alignments only, so a candidate never
+    competes with itself). Rings are not touched (_redundant handles containment in mt rings)."""
+    out: dict = {}
+    if len(lin) < 2:
+        return out
+    order = sorted(lin, key=lambda c: (-c.length, -c.depth, c.id))
+    for k, h in enumerate(order):
+        if h.id in out:
+            continue
+        q = [c for c in order[k + 1:] if c.id not in out and c.depth < h.depth]
+        if not q:
+            continue
+        cov = _containment(q, {h.id: h.seq}, p, workdir)
+        for (i, _, _), tot in cov.items():
+            if tot >= p.redundant_cov * q[i].length:
+                out.setdefault(q[i].id, h.id)
     return out
 
 
@@ -523,6 +553,8 @@ def replicons(cands: list, reads, p: Params | None = None, genes=None, workdir=N
     ring_mt = [r for r in rs.replicons]
     lin_c = [c for c in mt if not e1_of(c)]
     red = _redundant(lin_c, [r for r in ring_mt if r.verdict == "circle"], p, workdir)     # S9 F
+    if p.redundant_linear:                                                                  # partial3 A
+        red |= set(_redundant_linear([c for c in lin_c if c.id not in red], p, workdir))
     for c in lin_c:
         if c.id in red:
             r = build(c, "redundant")

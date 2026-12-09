@@ -89,7 +89,7 @@ class PathCand:
     repeats: list = field(default_factory=list)     # [(start, end)] copy>=2 regions on seq (for repcheck)
     expected_len: int = 0      # copy-implied length (tie-break 4), 0 = unknown
     source: str = ""           # sdbg | contig
-    reason: str = ""           # preset partial reason (repeat_conflict for unresolved_part, circ_unverified for unjoined fragments)
+    reason: str = ""           # preset partial reason (unresolved_part: thread failure reason, repeat_conflict with unres_reason_passthrough off; circ_unverified for unjoined fragments)
     segs: list = field(default_factory=list)       # [(node_key "<tag>.<uid>", '+'|'-')] graph segments of the path (GFA export); steps is unchanged
 
 

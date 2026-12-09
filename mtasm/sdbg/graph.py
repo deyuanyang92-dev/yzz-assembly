@@ -50,10 +50,13 @@ class Component:
 
 
 class SDBG:
-    def __init__(self, seqs, sk, p: Params, ell: int, read_ids, depth=None, counter=None):
+    def __init__(self, seqs, sk, p: Params, ell: int, read_ids, depth=None, counter=None, min_count_floor: int = 0):
         """counter: a one-item list shared by every SDBG of one assemble() run (and its thread rebuilds) that numbers the tags
-        l<ell>_<n>; None starts a fresh one. Phase 1 #5: no process-wide counter, so tags do not depend on earlier runs."""
+        l<ell>_<n>; None starts a fresh one. Phase 1 #5: no process-wide counter, so tags do not depend on earlier runs.
+        min_count_floor: lower bound of min_count (partial3 B): a rebuild at a larger ell passes its parent graph's min_count
+        (rebuild_floor) so the count filter never drops below the parent's; 0 = no floor (first ell, old behaviour)."""
         self.p, self.ell, self.k = p, ell, p.sync_k
+        self.min_count_floor = int(min_count_floor or 0)
         self.depth_hint = depth     # caller's (read-depth) hint; NOT used for thresholds (units differ, review M2)
         self.removed_branches: list = []   # weak bubble arms deleted by simplify (for the heterogeneity report)
         self.depth_top_n = 0
@@ -87,7 +90,7 @@ class SDBG:
         self.wdir = np.empty(0, np.int8)
         self.cnt = np.empty(0, np.int64)
         self.alive = np.empty(0, bool)
-        self.min_count = p.min_abs
+        self.min_count = max(p.min_abs, self.min_count_floor)
         if nW <= 0:
             return
         hf = np.zeros(nW, np.uint64)
@@ -116,7 +119,7 @@ class SDBG:
             _, fi = np.unique(key[valid], return_index=True)
             self.node_first = vi[fi]
         self.depth_est = D
-        self.min_count = max(p.min_abs, int(round(p.rel_min * D)))
+        self.min_count = max(p.min_abs, int(round(p.rel_min * D)), self.min_count_floor)
         self.wnode, self.wdir, self.cnt = wnode, wdir, cnt
         self.Nn = len(cnt)
         self.alive = cnt >= self.min_count
@@ -359,11 +362,21 @@ class SDBG:
         return comps
 
 
-def build_sdbg(reads, p: Params, ell: int | None = None, depth=None, sketches=None, read_ids=None, counter=None) -> SDBG:
+def build_sdbg(reads, p: Params, ell: int | None = None, depth=None, sketches=None, read_ids=None, counter=None,
+               min_count_floor: int = 0) -> SDBG:
     seqs = [r if isinstance(r, str) else r.seq for r in reads]
     sk = sketches if sketches is not None else sketch_many(seqs, p.sync_k, p.sync_s, p.sync_delta)
     rids = read_ids if read_ids is not None else range(len(seqs))
-    return SDBG(seqs, sk, p, ell or p.sdbg_ell[0], rids, depth, counter)
+    return SDBG(seqs, sk, p, ell or p.sdbg_ell[0], rids, depth, counter, min_count_floor)
+
+
+def rebuild_floor(parent: "SDBG", p: Params) -> int:
+    """partial3 B (ROOTCAUSE_partial3_opus.md 3 / 5.1): min_count floor for a graph rebuilt from a parent graph's reads at a
+    larger ell. With sdbg_inherit_min_count the child keeps max(own, parent.min_count): D falls with ell (fewer, longer
+    tuples), so the child's own round(rel_min * D) can drop below the parent's and re-admit error branches the parent had
+    removed. Only the rebuild paths (_refine, harvest, thread_component) call this; the first-ell graph and min_abs are
+    unchanged. False = old behaviour (each ell computes its own min_count)."""
+    return int(parent.min_count) if p.sdbg_inherit_min_count else 0
 
 
 def _synset(comp: Component) -> set:
@@ -376,7 +389,8 @@ def _refine(comp: Component, seqs, sk, p: Params, depth, level: int, acc: list |
     if comp.resolved or level >= len(p.sdbg_ell) or not comp.reads:
         return [comp]
     ids = sorted(comp.reads)
-    g2 = build_sdbg([seqs[i] for i in ids], p, p.sdbg_ell[level], depth, [sk[i] for i in ids], ids, comp.sdbg.counter)
+    g2 = build_sdbg([seqs[i] for i in ids], p, p.sdbg_ell[level], depth, [sk[i] for i in ids], ids, comp.sdbg.counter,
+                    rebuild_floor(comp.sdbg, p))
     if acc is not None:
         acc.append(g2)
     comps2 = g2.components()
@@ -431,7 +445,8 @@ def assemble(reads, p: Params | None = None, depth=None) -> list:
         if p.sdbg_harvest and c.reads:
             ids = sorted(c.reads)
             for ell in p.sdbg_ell[1:]:
-                g2 = build_sdbg([seqs[i] for i in ids], p, ell, depth, [sk[i] for i in ids], ids, g.counter)
+                g2 = build_sdbg([seqs[i] for i in ids], p, ell, depth, [sk[i] for i in ids], ids, g.counter,
+                                rebuild_floor(g, p))
                 acc.append(g2)
                 for s_ in g2.components():
                     if not s_.cyclic or len(s_.reads) < max(g2.min_count, p.sdbg_harvest_min_reads):
