@@ -14,12 +14,21 @@ truth_table.tsv columns: run species truth_source accession length topology [fas
   mask (optional): regions of the truth excluded from masked_identity (heteroplasmic / read-unresolvable), as a BED path (relative to the
   table directory) or "a-b;c-d" (0-based half-open positions of the truth fasta), unioned with the sdust mask; bench/read_adjudicate.py
   writes <prefix>.fa + <prefix>.mask.bed for truth_source=read_adjudicated rows.
+  mask_len_lo / mask_len_hi (optional, read_adjudicated rows with a mask): admissible length of the assembly's segment for each mask region
+  (';' per BED region, in BED order) = q05 / q95 of the allele lengths of reads spanning the region's unique flanks; written by
+  bench/read_adjudicate.py --table TSV --run RUN (or --mask-len-only for an existing truth).
   fasta (optional): truth sequence, relative to the table directory; default <table dir>/<run>.fa; tier 4 (himt) with no fasta uses the
   himt main sequence of RUNS/himt/<run>.
   topology: circular | linear.
 
 Criteria (all must hold for strict_pass): S-id (nt_identity>=0.995 and masked identity>=0.999), S-cov (ref_cov, cand_cov>=0.99),
 S-len (|len_delta|<=max(30, 0.5% truth)), S-gap (max_unaligned<=100), S-topo, S-order, S-genes, S-taxon, S-clean.
+Masked read_adjudicated truths (truth_source=read_adjudicated with a non-empty mask; all tools alike): the masked regions are heteroplasmic, so
+ S-id uses id_outmask (identity of the columns outside the truth mask only; sdust regions are NOT excluded there) instead of nt_identity:
+ id_outmask>=0.995 and masked identity>=0.999. S-len: the assembly segment of each mask region is the sequence between the region's 60-bp unique
+ truth flanks (mask_seg_len); len_delta_outmask = (assembly - segments) - (truth - mask) must satisfy the usual tolerance, and every segment must lie
+ in [mask_len_lo, mask_len_hi] (mask_len_range; NA when the columns are absent, False when a flank is not found). nt_identity / len_delta stay
+ the unmasked values for reference.
 Values are True/False/NA. NA = could not be evaluated (no annotation: run with --annotate or give a cached Mitom annotation; no sdust/dustmasker
 for the masked identity). strict_pass = False if any criterion is False, NA if none is False but some are NA, True otherwise.
 Masking of low complexity uses sdust (or dustmasker) on the truth; TRF is not used (not installed)."""
@@ -37,7 +46,8 @@ from mtasm.qc import refcmp   # noqa: E402
 from mtasm.core.itr import itr_extent   # noqa: E402
 
 COLS = ('run tool truth_tier status_self circular_self S-id S-cov S-len S-gap S-topo S-order S-genes S-taxon S-clean strict_pass '
-        'nt_identity len_delta cpu_s masked_identity ref_cov cand_cov max_unaligned main_seq n_records itr5 itr3 itr_id note').split()
+        'nt_identity len_delta cpu_s masked_identity ref_cov cand_cov max_unaligned main_seq n_records itr5 itr3 itr_id note '
+        'id_outmask len_delta_outmask mask_seg_len mask_len_range').split()
 CRIT = ['S-id', 'S-cov', 'S-len', 'S-gap', 'S-topo', 'S-order', 'S-genes', 'S-taxon', 'S-clean']
 TIER = {'same_species': 1, 'read_adjudicated': 2, 'consensus': 3, 'himt': 4, 'none': 0, 'absent_in_run': 0}
 NO_TARGET = ('none', 'absent_in_run')
@@ -215,21 +225,51 @@ def read_truth(path):
         rows[r['run']] = r
     return rows
 
-def load_mask(spec, base_dir):
-    """set of 0-based truth positions from the truth-table mask column: BED path (relative to the table dir) or "a-b;c-d" (0-based half-open)."""
-    spec = (spec or '').strip(); pos = set()
-    if not spec or spec in ('NA', '-'): return pos
+def load_mask_regions(spec, base_dir):
+    """[(a, b), ...] 0-based half-open truth intervals from the truth-table mask column (BED path relative to the table dir, or "a-b;c-d"),
+    in the given order."""
+    spec = (spec or '').strip(); out = []
+    if not spec or spec in ('NA', '-'): return out
     if re.fullmatch(r'\s*\d+\s*-\s*\d+\s*(;\s*\d+\s*-\s*\d+\s*)*;?', spec):
         for part in spec.split(';'):
             if part.strip():
-                a, b = part.split('-'); pos.update(range(int(a), int(b)))
-        return pos
+                a, b = part.split('-'); out.append((int(a), int(b)))
+        return out
     p = spec if os.path.isabs(spec) else os.path.join(base_dir, spec)
     if os.path.exists(p):
         for l in open(p):
             f = l.split('\t') if '\t' in l else l.split()
-            if len(f) >= 3 and not l.startswith(('#', 'track')): pos.update(range(int(f[1]), int(f[2])))
+            if len(f) >= 3 and not l.startswith(('#', 'track')): out.append((int(f[1]), int(f[2])))
+    return out
+
+def load_mask(spec, base_dir):
+    """set of 0-based truth positions from the truth-table mask column: BED path (relative to the table dir) or "a-b;c-d" (0-based half-open)."""
+    pos = set()
+    for a, b in load_mask_regions(spec, base_dir): pos.update(range(a, b))
     return pos
+
+def load_mask_len(row, n):
+    """[(lo, hi) or None] per mask region from the mask_len_lo / mask_len_hi columns (';' per region); None when absent or not n values."""
+    lo = (row.get('mask_len_lo') or '').strip(); hi = (row.get('mask_len_hi') or '').strip()
+    if not lo or not hi: return None
+    lo, hi = lo.split(';'), hi.split(';')
+    if len(lo) != n or len(hi) != n: return None
+    return [(int(a), int(b)) if a.strip().isdigit() and b.strip().isdigit() else None for a, b in zip(lo, hi)]
+
+def mask_segments(cand, truth, regions, linear):
+    """length of the candidate between the unique flanks of each truth mask region; None where a flank is missing. Both strands are tried
+    (pick_main's 'oriented' is not guaranteed to be on the truth strand: refcmp aligns both strands, so a tie keeps the input strand);
+    the strand with more regions found wins."""
+    from read_adjudicate import mask_flanks, flank_segment_len
+    best = None
+    for c in (cand, rc(cand)):
+        s = c if linear else c + c
+        out = []
+        for a, b in regions:
+            lf, rf = mask_flanks(truth, a, b)
+            out.append(flank_segment_len(s, lf, rf, max_len=max(5000, 4 * (b - a))))
+        if best is None or sum(x is not None for x in out) > sum(x is not None for x in best): best = out
+    return best
 
 def load_truth_seq(row, runs_dir):
     """(seq or None, topology, mask) from a truth row; mask = set of excluded 0-based truth positions (from the optional mask column)."""
@@ -314,6 +354,28 @@ def score(run, tool, tooldir, trow, runs_dir, workdir, annotate=False, annot_fn=
         else: row['S-id'] = cmp_['nt_identity'] >= 0.995 and mid >= 0.999
         row['S-cov'] = cmp_['ref_cov'] >= 0.99 and cmp_['cand_cov'] >= 0.99
         row['S-len'] = abs(cmp_['len_delta']) <= max(30, 0.005 * len(truth))
+        # masked read_adjudicated truth: S-id / S-len outside the (heteroplasmic) mask, mask segments within the read allele-length range
+        regions = [(a, b) for a, b in load_mask_regions(trow.get('mask'), trow['_dir']) if b > a] if src == 'read_adjudicated' else []
+        if regions:
+            regset = set(); [regset.update(range(a, b)) for a, b in regions]
+            iout = masked_identity(oriented, truth, regset, tmp)
+            row['id_outmask'] = NA if iout is None else round(iout, 5)
+            if iout is None: row['S-id'] = False
+            elif mid is None: row['S-id'] = NA if iout >= 0.995 else False
+            else: row['S-id'] = iout >= 0.995 and mid >= 0.999
+            segs = mask_segments(oriented, truth, regions, topo == 'linear')
+            rng = load_mask_len(trow, len(regions))
+            row['mask_seg_len'] = ';'.join(NA if s is None else str(s) for s in segs)
+            row['mask_len_range'] = NA if rng is None else ';'.join(NA if r is None else '%d-%d' % r for r in rng)
+            if any(s is None for s in segs):
+                row['S-len'] = False; row['note'] = (row['note'] + ' mask_flank_missing').strip()
+            else:
+                d = (len(oriented) - sum(segs)) - (len(truth) - sum(b - a for a, b in regions))
+                row['len_delta_outmask'] = d
+                len_ok = abs(d) <= max(30, 0.005 * len(truth))
+                if rng is None or any(r is None for r in rng): in_rng = None
+                else: in_rng = all(lo <= s <= hi for s, (lo, hi) in zip(segs, rng))
+                row['S-len'] = False if (not len_ok or in_rng is False) else (NA if in_rng is None else True)
         row['S-gap'] = cmp_['max_unaligned'] <= 100
         # S-topo
         cand_circ = row['circular_self']

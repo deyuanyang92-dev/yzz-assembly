@@ -17,6 +17,10 @@ Method
  - winner: >= min_frac of the votes with >= min_votes spanning reads. Winner is a candidate allele -> patched; truth allele -> kept; no winner ->
    truth allele kept and the site is written to the mask (region: whole core).
  - sites whose window crosses the sequence origin are reported (verdict skipped_origin) and neither patched nor masked.
+ - mask allele lengths: for every mask region, the length of the sequence between its two 60-bp unique flanks (edlib HW, <= 6 edits, either
+   strand) in every read that holds both flanks; PREFIX.mask_len.tsv gets n / min / q05 / median / q95 / max per region. accuracy.py takes
+   [q05, q95] as the admissible length of an assembly's mask segment (truth-table columns mask_len_lo / mask_len_hi, ';' per BED region;
+   --table TSV --run RUN writes them). --mask-len-only recomputes this from an existing PREFIX.fa + PREFIX.mask.bed without re-adjudicating.
 """
 import argparse, bisect, gzip, os, re, shutil, subprocess, sys
 from multiprocessing import Pool
@@ -153,6 +157,114 @@ def _second_best(t, s, pos, F):
 def circ(s, a, b):
     n = len(s); return ''.join(s[i % n] for i in range(a, b))
 
+# ---- mask allele lengths ----------------------------------------------------------------------------------------------------------------
+MASK_FLANK = 60
+
+def mask_flanks(t, a, b, flank=MASK_FLANK):
+    """(left, right) unique flanks of mask region [a, b) of truth t (circular)."""
+    return circ(t, a - flank, a), circ(t, b, b + flank)
+
+def flank_segment_len(s, lf, rf, k=6, max_len=5000):
+    """length of the sequence between the end of flank lf and the start of the next rf in s (same strand); None if either flank is missing."""
+    x = edlib.align(lf, s, mode='HW', task='locations', k=k)
+    if x['editDistance'] < 0: return None
+    st = x['locations'][0][1] + 1
+    y = edlib.align(rf, s[st:st + max_len + len(rf)], mode='HW', task='locations', k=k)
+    if y['editDistance'] < 0: return None
+    return y['locations'][0][0]
+
+def _fastx(p):
+    """sequences of a fasta / fastq (optionally gzipped)."""
+    op = gzip.open if p.endswith('.gz') else open
+    with op(p, 'rt') as f:
+        first = f.read(1)
+        if not first: return
+        f.seek(0)
+        if first == '@':
+            while True:
+                h = f.readline()
+                if not h: break
+                s = f.readline().strip(); f.readline(); f.readline()
+                yield s.upper()
+        else:
+            buf = []
+            for l in f:
+                if l.startswith('>'):
+                    if buf: yield ''.join(buf).upper()
+                    buf = []
+                else: buf.append(l.strip())
+            if buf: yield ''.join(buf).upper()
+
+def _q(L, p): return L[int(p * (len(L) - 1))]
+
+def mask_len_range(t, regions, reads_fq, flank=MASK_FLANK, min_reads=10):
+    """per mask region [a, b) of truth t: dict(n, min, q05, median, q95, max) of the allele length (sequence between the region's unique flanks)
+    in reads holding both flanks (either strand); None for a region with fewer than min_reads such reads."""
+    fl = [mask_flanks(t, a, b, flank) for a, b in regions]
+    mx = [max(5000, 4 * (b - a)) for a, b in regions]
+    L = [[] for _ in regions]
+    for s in _fastx(reads_fq):
+        r = rc(s)
+        for i, (lf, rf) in enumerate(fl):
+            for ss in (s, r):
+                v = flank_segment_len(ss, lf, rf, max_len=mx[i])
+                if v is not None: L[i].append(v); break
+    out = []
+    for x in L:
+        x.sort()
+        out.append(dict(n=len(x), min=x[0], q05=_q(x, .05), median=_q(x, .5), q95=_q(x, .95), max=x[-1]) if len(x) >= min_reads else None)
+    return out
+
+def read_bed(p):
+    """[(chrom, start, end), ...] of a BED file (comments / track lines skipped)."""
+    out = []
+    for l in open(p):
+        if l.startswith(('#', 'track')) or not l.strip(): continue
+        f = l.rstrip('\n').split('\t')
+        out.append((f[0], int(f[1]), int(f[2])))
+    return out
+
+def write_mask_len(prefix, name, regions, ranges):
+    with open(prefix + '.mask_len.tsv', 'w') as f:
+        f.write('chrom\tstart\tend\tmask_len\tn_reads\tmin\tq05\tmedian\tq95\tmax\n')
+        for (a, b), r in zip(regions, ranges):
+            f.write('%s\t%d\t%d\t%d\t' % (name, a, b, b - a) + ('\t'.join(str(r[k]) for k in ('n', 'min', 'q05', 'median', 'q95', 'max'))
+                                                              if r else '0\tNA\tNA\tNA\tNA\tNA') + '\n')
+
+def mask_len_cols(ranges):
+    """truth-table values (mask_len_lo, mask_len_hi): q05 / q95 per region joined by ';' (NA for a region without enough reads)."""
+    return (';'.join(str(r['q05']) if r else 'NA' for r in ranges), ';'.join(str(r['q95']) if r else 'NA' for r in ranges))
+
+def update_table(table, run, cols):
+    """set columns (dict name -> value) of the row of run in a TSV truth table, adding missing columns at the end; comment lines kept."""
+    lines = open(table).read().split('\n')
+    if lines and lines[-1] == '': lines.pop()
+    hi = next(i for i, l in enumerate(lines) if l.strip() and not l.startswith('#'))
+    hdr = lines[hi].split('\t')
+    for c in cols:
+        if c not in hdr: hdr.append(c)
+    lines[hi] = '\t'.join(hdr); found = False
+    for i in range(hi + 1, len(lines)):
+        if not lines[i].strip() or lines[i].startswith('#'): continue
+        f = lines[i].split('\t'); f += [''] * (len(hdr) - len(f))
+        if f[0] == run:
+            for c, v in cols.items(): f[hdr.index(c)] = v
+            found = True
+        lines[i] = '\t'.join(f)
+    if not found: raise ValueError('run %s not in %s' % (run, table))
+    open(table, 'w').write('\n'.join(lines) + '\n')
+
+def mask_len_from_prefix(prefix, reads_fq, table=None, run=None):
+    """recompute PREFIX.mask_len.tsv (and optionally the truth-table columns) from PREFIX.fa + PREFIX.mask.bed."""
+    t = read_fa(prefix + '.fa'); name = read_fa_name(prefix + '.fa')
+    regions = [(a, b) for _, a, b in read_bed(prefix + '.mask.bed')]
+    ranges = mask_len_range(t, regions, reads_fq) if regions else []
+    write_mask_len(prefix, name, regions, ranges)
+    if table and run:
+        lo, hi = mask_len_cols(ranges)
+        update_table(table, run, {'mask_len_lo': lo, 'mask_len_hi': hi})
+    return regions, ranges
+
 # ---- main -------------------------------------------------------------------------------------------------------------------------------
 def read_adjudicate(truth_fa, cand_fas, reads_fq, out_prefix, min_votes=10, min_frac=0.7, W=40, threads=64, flank=60, region_gap=300,
                     check=True, mm2=None):
@@ -248,11 +360,15 @@ def read_adjudicate(truth_fa, cand_fas, reads_fq, out_prefix, min_votes=10, min_
                 w['a'], 'region' if w['region'] else 'site', w['a'], w['b'], w['n'], len(w['alleles']),
                 ','.join(str(len(a)) for a in w['alleles']), '|'.join('+'.join(c) for c in w['carriers']),
                 T['span'] if T else 0, ','.join(map(str, T['votes'])) if T else '', T['tie'] if T else 0, T['neither'] if T else 0, verdict))
+    mranges = []
+    if mask and reads_fq:
+        mranges = mask_len_range(patched, [(a, min(b, len(patched))) for a, b in mask], reads_fq)
+    write_mask_len(out_prefix, name, [(a, min(b, len(patched))) for a, b in mask], mranges)
     resid = None
     if check and reads_fq:
         resid = residual_check(out_prefix, patched, reads_fq, threads, mm2, mask)
     return dict(patched=patched, n_sites=len(wins), n_patched=sum(1 for r in ev_rows if r[2] == 'cand_patched'),
-                n_masked=len(mask), residual=resid, prefix=out_prefix)
+                n_masked=len(mask), residual=resid, prefix=out_prefix, mask_len=mranges)
 
 def residual_check(prefix, patched, reads_fq, threads, mm2, mask):
     """samtools consensus of all reads on the patched truth vs the patched truth: number of difference events (inside / outside the mask)."""
@@ -275,14 +391,25 @@ def residual_check(prefix, patched, reads_fq, threads, mm2, mask):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('--truth', required=True); ap.add_argument('--cand', required=True, help='comma-separated candidate fasta files')
+    ap.add_argument('--truth'); ap.add_argument('--cand', help='comma-separated candidate fasta files')
     ap.add_argument('--reads', required=True); ap.add_argument('--out', required=True, help='output prefix')
+    ap.add_argument('--mask-len-only', action='store_true', help='only (re)compute PREFIX.mask_len.tsv from existing PREFIX.fa + PREFIX.mask.bed')
+    ap.add_argument('--table', help='truth table to update with mask_len_lo / mask_len_hi (q05 / q95 of read allele lengths) for --run')
+    ap.add_argument('--run')
     ap.add_argument('--min-votes', type=int, default=10); ap.add_argument('--min-frac', type=float, default=0.7)
     ap.add_argument('-W', type=int, default=40); ap.add_argument('-t', '--threads', type=int, default=64)
     ap.add_argument('--no-check', action='store_true')
     a = ap.parse_args(argv)
+    if bool(a.table) != bool(a.run): ap.error('--table and --run go together')
+    if a.mask_len_only:
+        regions, ranges = mask_len_from_prefix(a.out, a.reads, a.table, a.run)
+        print('mask regions %d ranges %s' % (len(regions), ranges)); return
+    if not (a.truth and a.cand): ap.error('--truth and --cand are required unless --mask-len-only')
     r = read_adjudicate(a.truth, [c for c in a.cand.split(',') if c], a.reads, a.out, a.min_votes, a.min_frac, a.W, a.threads, check=not a.no_check)
-    print('sites %d patched %d masked %d residual %s' % (r['n_sites'], r['n_patched'], r['n_masked'], r['residual']))
+    print('sites %d patched %d masked %d residual %s mask_len %s' % (r['n_sites'], r['n_patched'], r['n_masked'], r['residual'], r['mask_len']))
+    if a.table:
+        lo, hi = mask_len_cols(r['mask_len'])
+        update_table(a.table, a.run, {'mask_len_lo': lo, 'mask_len_hi': hi})
 
 if __name__ == '__main__':
     main()
