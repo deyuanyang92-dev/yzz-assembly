@@ -178,6 +178,12 @@ def test_masked_segment_in_range_passes(tmp_path, hetero):
     assert r['len_delta_outmask'] == 0 and r['id_outmask'] == 1.0
     assert r['S-len'] is True and r['S-id'] is True and r['strict_pass'] is True, r
 
+def test_masked_reverse_complement_candidate(tmp_path, hetero):
+    L, R, t = hetero
+    c = L + 'AT' * 340 + R
+    r = score_masked(str(tmp_path), t, rc(c[5000:] + c[:5000]))
+    assert r['mask_seg_len'] == '700' and r['len_delta_outmask'] == 0 and r['S-len'] is True, r
+
 def test_masked_segment_out_of_range_fails(tmp_path, hetero):
     L, R, t = hetero
     r = score_masked(str(tmp_path), t, L + 'AT' * 340 + R, lo_hi=('500', '650'))

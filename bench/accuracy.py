@@ -257,14 +257,19 @@ def load_mask_len(row, n):
     return [(int(a), int(b)) if a.strip().isdigit() and b.strip().isdigit() else None for a, b in zip(lo, hi)]
 
 def mask_segments(cand, truth, regions, linear):
-    """length of the candidate (oriented to the truth) between the unique flanks of each truth mask region; None where a flank is missing."""
+    """length of the candidate between the unique flanks of each truth mask region; None where a flank is missing. Both strands are tried
+    (pick_main's 'oriented' is not guaranteed to be on the truth strand: refcmp aligns both strands, so a tie keeps the input strand);
+    the strand with more regions found wins."""
     from read_adjudicate import mask_flanks, flank_segment_len
-    s = cand if linear else cand + cand
-    out = []
-    for a, b in regions:
-        lf, rf = mask_flanks(truth, a, b)
-        out.append(flank_segment_len(s, lf, rf, max_len=max(5000, 4 * (b - a))))
-    return out
+    best = None
+    for c in (cand, rc(cand)):
+        s = c if linear else c + c
+        out = []
+        for a, b in regions:
+            lf, rf = mask_flanks(truth, a, b)
+            out.append(flank_segment_len(s, lf, rf, max_len=max(5000, 4 * (b - a))))
+        if best is None or sum(x is not None for x in out) > sum(x is not None for x in best): best = out
+    return best
 
 def load_truth_seq(row, runs_dir):
     """(seq or None, topology, mask) from a truth row; mask = set of excluded 0-based truth positions (from the optional mask column)."""
