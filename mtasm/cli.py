@@ -66,6 +66,11 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--no-seed-foreign-retry", dest="seed_foreign_retry", action="store_false", help=argparse.SUPPRESS)
     r.add_argument("--syncasm-gb", type=float, default=None, help="syncasm seed sees a fixed-seed hash subset of at most this many Gb (default 1; 0 = whole sample). foreign_only / 0 seeds fall back to the whole sample")
     r.add_argument("--assembler", choices=["sdbg", "flye"], default="sdbg")
+    r.add_argument("--sdbg-ec", choices=["hifiasm", "off"], default="hifiasm",
+                   help="self-correct recruited reads for sDBG assembly only (default: hifiasm; failures fall back to raw reads)")
+    r.add_argument("--ec-min-reads", type=int, default=3)
+    r.add_argument("--arb-sources", default="sdbg,seed,flye",
+                   help="comma-separated arbitration sources (sdbg,seed,flye)")
     r.add_argument("--sample-gb", type=float, default=None,
                    help="target input size in Gb for fixed-seed random sampling (default: Params.max_input_bases = 1 Gb)")
     r.add_argument("--no-escalate", action="store_true",
@@ -401,6 +406,7 @@ def main(argv=None) -> int:
         p.itr_span_check = not args.no_itr_span_check and args.repeat_mask != "off"
         p.foreign_extra = args.foreign_extra
         p.seed_foreign_retry = args.seed_foreign_retry
+        p.sdbg_ec, p.ec_min_reads, p.arb_sources = args.sdbg_ec, args.ec_min_reads, args.arb_sources
         if args.seed_retry_min_kc is not None:
             p.seed_retry_min_kc_per_bp = args.seed_retry_min_kc
         if args.syncasm_fallback_gb is not None:

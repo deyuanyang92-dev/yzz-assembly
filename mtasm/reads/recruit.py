@@ -3,6 +3,7 @@ p.recruit_rounds rounds; the caller's check() decides early stop (closed ring) a
 from __future__ import annotations
 import gzip
 import hashlib
+import statistics
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -24,29 +25,97 @@ def passes(a, seed_len: int, p: Params) -> bool:
     return a.qcov >= p.recruit_cover_frac or a.tstart < p.recruit_end_slack or a.tlen - a.tend < p.recruit_end_slack
 
 
-def recruit_ids(bait_fa, reads, p: Params, wd) -> dict:
-    """{read id: qlen} of reads passing the strict filter against bait_fa."""
+def recruit_ids(bait_fa, reads, p: Params, wd) -> tuple[dict, dict]:
+    """Return passing read lengths and this round's passing bait alignments.
+
+    ``hits`` is ``{qname: [(tname, tstart, tend, tlen), ...]}``.  Keeping it
+    round-local is important: a read recruited by an earlier bait must not
+    acquire made-up local depth on the current bait.
+    """
     wd = Path(wd)
     paf = wd / "recruit.paf"
     with open(paf, "wb") as fh:
         tools.run(["minimap2", "-x", p.map_preset, "-w", p.recruit_w, "-t", p.threads, bait_fa, reads],
                   log=wd / "minimap2.log", stdout=fh, timeout=p.tool_timeout)
     out: dict = {}
+    hits: dict = {}
     for a in read_paf(paf):
-        if a.qname not in out and passes(a, a.tlen, p):
-            out[a.qname] = a.qlen
-    return out
+        if passes(a, a.tlen, p):
+            out.setdefault(a.qname, a.qlen)
+            hits.setdefault(a.qname, []).append((a.tname, a.tstart, a.tend, a.tlen))
+    return out, hits
 
 
-def normalise(ids: dict, nonredundant: int, p: Params) -> tuple:
-    """(kept ids, depth_before, subsampled). depth = sum read length / seed non-redundant length; above p.max_depth the
-    reads are subsampled (fixed seed, id hash, salt "norm": the reads may already be a level-1 sample) to p.target_depth."""
+def _window_depth(hits: dict, window: int) -> tuple[dict, dict]:
+    """Per-target raw alignment count in fixed windows and target lengths."""
+    cov: dict = {}
+    lengths: dict = {}
+    for alns in hits.values():
+        for t, s, e, length in alns:
+            lengths[t] = max(lengths.get(t, 0), length)
+            c = cov.setdefault(t, {})
+            if e > s:
+                for w in range(s // window, (e - 1) // window + 1):
+                    c[w] = c.get(w, 0) + 1
+    return cov, lengths
+
+
+def _end_depth(cov: dict, lengths: dict, window: int, extent: int) -> dict:
+    vals = {"left": [], "right": []}
+    for t, length in lengths.items():
+        n = max(1, (length + window - 1) // window)
+        k = max(1, (extent + window - 1) // window)
+        vals["left"].extend(cov.get(t, {}).get(w, 0) for w in range(min(k, n)))
+        vals["right"].extend(cov.get(t, {}).get(w, 0) for w in range(max(0, n - k), n))
+    return {side: float(statistics.median(v)) if v else 0.0 for side, v in vals.items()}
+
+
+def normalise(ids: dict, nonredundant: int, p: Params, hits=None, bait_linear: bool = True) -> tuple:
+    """Return ``(kept, depth_before, subsampled, end_depth_raw)``.
+
+    ``hits is None`` and ``norm_mode=global`` deliberately use the exact
+    legacy global hash selection.  Local mode caps linear bait ends and
+    thins each other read by the least-covered 100-bp window it traverses.
+    """
     tot = sum(ids.values())
     depth = tot / max(1, nonredundant)
-    if depth > p.max_depth:
-        frac = p.target_depth / depth
-        return {k: v for k, v in ids.items() if keep(k, p.seed, frac, salt="norm")}, depth, True
-    return ids, depth, False
+    window = max(1, p.norm_window)
+    cov, lengths = _window_depth(hits or {}, window)
+    ends = _end_depth(cov, lengths, window, p.norm_end_depth_window)
+    if depth <= p.max_depth:
+        return ids, depth, False, ends
+    frac = p.target_depth / depth
+    if hits is None or p.norm_mode == "global":
+        return {k: v for k, v in ids.items() if keep(k, p.seed, frac, salt="norm")}, depth, True, ends
+    kept = {}
+    for name, length in ids.items():
+        alns = hits.get(name)
+        if not alns:
+            if keep(name, p.seed, frac, salt="norm"):
+                kept[name] = length
+            continue
+        end_depths = []
+        if bait_linear:
+            for _t, s, e, tlen in alns:
+                if s < p.norm_end_keep:
+                    end_depths.append(ends["left"])
+                if tlen - e < p.norm_end_keep:
+                    end_depths.append(ends["right"])
+        if end_depths:
+            cap = p.norm_end_cap_mult * p.target_depth
+            end_frac = min(1.0, cap / max(1.0, max(end_depths)))
+            if keep(name, p.seed, end_frac, salt="norm"):
+                kept[name] = length
+            continue
+        minima = []
+        for t, s, e, _ in alns:
+            if e > s:
+                minima.append(min(cov.get(t, {}).get(w, 0) for w in range(s // window, (e - 1) // window + 1)))
+        local = max(minima, default=0)
+        local_frac = min(1.0, p.target_depth / max(1, local))
+        if keep(name, p.seed, local_frac, salt="norm"):
+            kept[name] = length
+    return kept, depth, True, ends
 
 
 @dataclass
@@ -60,6 +129,7 @@ class RecruitResult:
     subsampled: bool = False
     closed: bool = False
     round_log: list = field(default_factory=list)
+    end_depth_raw: dict = field(default_factory=lambda: {"left": 0.0, "right": 0.0})
 
 
 def _fastq_blocks(reads, bufsize: int = 1 << 24):
@@ -225,13 +295,14 @@ def recruit(reads, bait_fa, p: Params, wd, check=None) -> RecruitResult:
     got: dict = {}
     for rnd in range(max(1, p.recruit_rounds)):
         with prof.seg("recruit.minimap2_filter"):
-            new = recruit_ids(bait_fa, reads, p, wd)
+            new, hits = recruit_ids(bait_fa, reads, p, wd)
         before = len(got)
         got.update(new)
         nr = seed_nonredundant(bait_fa)
-        kept, depth, sub = normalise(got, nr, p)
+        kept, depth, sub, end_depth = normalise(got, nr, p, hits=hits)
         res.rounds = rnd + 1
         res.depth, res.subsampled = depth, sub
+        res.end_depth_raw = end_depth
         res.round_log.append({"round": rnd + 1, "bait_bp": nr, "recruited": len(got), "new": len(got) - before, "depth": round(depth, 2)})
         with prof.seg("recruit.write_reads"):
             res.n_reads, res.bases = _write_reads(reads, set(kept), res.rec_fq)
@@ -259,16 +330,28 @@ def recruit_more(new_reads, baits: list, old_rec_fq, nonredundant: int, p: Param
     got = {r.name: len(r.seq) for r in read_fastx(old_rec_fq)}
     n_old = len(got)
     fresh: dict = {}
+    hits: dict = {}
     for i, b in enumerate(baits):
         d = wd / f"bait{i}"
         d.mkdir(parents=True, exist_ok=True)
         with prof.seg("recruit.minimap2_filter"):
-            for k, v in recruit_ids(b, new_reads, p, d).items():
+            new_dir, old_dir = d / "new", d / "old"
+            new_dir.mkdir(parents=True, exist_ok=True)
+            old_dir.mkdir(parents=True, exist_ok=True)
+            new, bhits = recruit_ids(b, new_reads, p, new_dir)
+            _old, old_hits = recruit_ids(b, old_rec_fq, p, old_dir)
+            for k, v in new.items():
                 if k not in got:
                     fresh[k] = v
+            for k, v in old_hits.items():
+                if k in got:
+                    hits.setdefault(k, []).extend(v)
+            for k, v in bhits.items():
+                hits.setdefault(k, []).extend(v)
     got.update(fresh)
-    kept, depth, sub = normalise(got, nonredundant, p)
+    kept, depth, sub, end_depth = normalise(got, nonredundant, p, hits=hits)
     res.rounds, res.depth, res.subsampled = 1, depth, sub
+    res.end_depth_raw = end_depth
     res.round_log.append({"round": 1, "bait_bp": nonredundant, "recruited": len(got), "new": len(fresh), "depth": round(depth, 2),
                           "baits": len(baits), "old": n_old})
     with prof.seg("recruit.write_reads"):

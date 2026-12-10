@@ -21,7 +21,10 @@ TOOLS = {
     "syncasm": (["--version"], r"(\S+)"),
     "flye": (["--version"], r"(\S+)"),
 }
-OPTIONAL = {"mitom": (["--version"], r"(\S+)")}
+OPTIONAL = {
+    "mitom": (["--version"], r"(\S+)"),
+    "hifiasm": (["--version"], r"(?:version[: ]+)?(\d+(?:\.\d+)*(?:-[^\s]+)?)"),
+}
 
 
 TRACE: list | None = None      # when a list: every run() appends [tool, wall_s, child_cpu_s] (S8 per-call timing; CPU is only exact when calls are serial)
@@ -85,6 +88,11 @@ def require(name: str) -> str:
     if p is None:
         raise ToolError(f"required tool not found: {name}")
     return p
+
+
+def has(name: str) -> bool:
+    """Whether an external tool can be resolved (small convenience for optional tools)."""
+    return find(name) is not None
 
 
 def run(cmd, log=None, threads: int | None = None, timeout: int | None = None,

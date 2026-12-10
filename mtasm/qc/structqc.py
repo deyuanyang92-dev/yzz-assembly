@@ -50,6 +50,11 @@ def analyze(seq: str, p: Params | None = None, qp: QcParams | None = None) -> St
                     break
     else:
         to = circ.terminal_overlap(seq, cp)
+        # Core BUG A now has a banded fallback.  QC retains its historical
+        # evidence label: overlaps missed by the cheap window pass are still
+        # independently confirmed and reported as method=global.
+        if to is not None and circ._overlap_aln_window(seq[to.shift:], seq[:to.ov], cp)[0] < cp.overlap_identity:
+            to = None
         if to is not None:
             ev.overlap, ev.overlap_identity, ev.overlap_method = to.ov, to.identity, "window"
             ev.trimmed_length, ev.suggest_seq = to.shift, seq[:to.shift]
@@ -84,7 +89,8 @@ def global_overlap(seq: str, p: Params, qp: QcParams, slack: int = 30) -> tuple 
     pad = qp.overlap_recheck_pad
     tried = set()
     for o in circ.self_overlaps(seq, p):
-        if not (p.overlap_min <= o.ov and o.copies < p.tandem_min_copies and not o.low_complexity) or o.identity >= p.overlap_identity:
+        win_ident = circ._overlap_aln_window(seq[o.shift:], seq[:o.ov], p)[0]
+        if not (p.overlap_min <= o.ov and o.copies < p.tandem_min_copies and not o.low_complexity) or win_ident >= p.overlap_identity:
             continue
         n = min(o.ov + pad, L)
         if n in tried:

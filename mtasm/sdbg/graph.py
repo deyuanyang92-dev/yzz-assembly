@@ -258,7 +258,10 @@ class SDBG:
                 for j in range(i + 1, len(S)):
                     b, c = S[i], S[j]
                     ub, uc = uts[b >> 1], uts[c >> 1]
-                    if ub.cyclic or uc.cyclic or len(succ[b]) != 1 or succ[b] != succ[c]:
+                    # The two orientations of one unitig can form an apparent
+                    # bubble at an inverted terminal repeat.  They are one
+                    # physical arm, never alternative homologous arms.
+                    if b >> 1 == c >> 1 or ub.cyclic or uc.cyclic or len(succ[b]) != 1 or succ[b] != succ[c]:
                         continue
                     if {y ^ 1 for y in succ[b ^ 1]} != {ou} or {y ^ 1 for y in succ[c ^ 1]} != {ou}:
                         continue

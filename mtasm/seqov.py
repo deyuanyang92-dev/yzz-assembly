@@ -7,7 +7,7 @@ import numpy as np
 from mtasm.config import Params
 from mtasm.io.fastx import revcomp
 
-__all__ = ["distinct4_frac", "is_low_complexity", "overlap_identity", "_overlap_aln", "SelfOv", "inverted_terminal", "itr_extent"]
+__all__ = ["distinct4_frac", "is_low_complexity", "overlap_identity", "_overlap_aln", "_overlap_aln_window", "banded_ed", "SelfOv", "inverted_terminal", "itr_extent"]
 
 
 def distinct4_frac(s: str) -> float:
@@ -28,7 +28,32 @@ def overlap_identity(a: str, b: str, p: Params) -> float:
     return _overlap_aln(a, b, p)[0]
 
 
-def _overlap_aln(a: str, b: str, p: Params) -> tuple:
+def banded_ed(a: str, b: str, band: int) -> int:
+    """Global edit distance in a diagonal band.
+
+    The overlap scanner's windowed alignment is deliberately cheap, but can
+    lose an otherwise excellent overlap when several nearby indels move the
+    best diagonal beyond ``ident_slack``.  This bounded fallback is only used
+    for a failed candidate and therefore keeps the common path unchanged.
+    """
+    n, m = len(a), len(b)
+    inf = n + m + 1
+    band = max(0, int(band)) + abs(n - m)
+    prev = {j: j for j in range(min(m, band) + 1)}
+    for i, ch in enumerate(a, 1):
+        cur = {}
+        for j in range(max(0, i - band), min(m, i + band) + 1):
+            best = i if j == 0 else inf
+            if j:
+                best = min(best, prev.get(j - 1, inf) + (ch != b[j - 1]),
+                           cur.get(j - 1, inf) + 1)
+            best = min(best, prev.get(j, inf) + 1)
+            cur[j] = best
+        prev = cur
+    return prev.get(m, inf)
+
+
+def _overlap_aln_window(a: str, b: str, p: Params) -> tuple:
     """(identity, d0): d0 = offset of the first window (a[0] ~ b[d0]); see overlap_identity."""
     n = min(len(a), len(b))
     if n == 0:
@@ -58,6 +83,22 @@ def _overlap_aln(a: str, b: str, p: Params) -> tuple:
             d0 = best[1]
         d = best[1]
     return max(0.0, 1.0 - mism / n), (d0 or 0)
+
+
+def _overlap_aln(a: str, b: str, p: Params) -> tuple:
+    """Window alignment with a banded edit-distance fallback (BUG A)."""
+    n = min(len(a), len(b))
+    if n == 0:
+        return 0.0, 0
+    ident, d0 = _overlap_aln_window(a, b, p)
+    # BUG A: a cluster of indels can make the greedy window walk score below
+    # the strict overlap threshold even though the global overlap is good.
+    # Bound both work and memory: mitochondrial terminal overlaps are small;
+    # very long comparisons retain the old result.
+    if ident < p.overlap_identity and n <= 20_000:
+        ed = banded_ed(a[:n], b[:n], max(4, p.ident_slack * 4))
+        ident = max(ident, max(0.0, 1.0 - ed / n))
+    return ident, d0
 
 
 @dataclass
