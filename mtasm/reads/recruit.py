@@ -316,13 +316,18 @@ def _walk_bait(seed_bait, rec_fq, out) -> str:
 
 
 def _want_walk(nxt, nr: int, depth: float, cov_depth: float, p: Params) -> bool:
-    """LC2 trigger: the next sDBG bait does not grow (<= recruit_walk_ratio x the current bait; no bait counts as 0) or the
-    recruit depth (min of bases / bait and the local seed-window depth) is < recruit_walk_depth."""
+    """LC2 trigger.  recruit_walk_trigger="nobait" (default, integ_r1): walk only when the sDBG gives NO next bait (no
+    gene-bearing candidate) AND the recruit depth (min of bases / bait and the local seed-window depth) is <
+    recruit_walk_depth.  "spec" = the original t16d rule: next bait <= recruit_walk_ratio x the current bait (no bait = 0)
+    OR depth < recruit_walk_depth; it walked away into nuclear repeats on ERR13725951_4g (depth 76, 156 -> 52870 reads)
+    and ERR14209174 (10306 reads) in integ_r1."""
     if p.recruit_walk_rounds <= 0:
         return False
     nb = seed_nonredundant(nxt) if nxt else 0
     d = min(depth, cov_depth) if cov_depth > 0 else depth
-    return nb <= p.recruit_walk_ratio * nr or d < p.recruit_walk_depth
+    if p.recruit_walk_trigger == "spec":
+        return nb <= p.recruit_walk_ratio * nr or d < p.recruit_walk_depth
+    return nb == 0 and d < p.recruit_walk_depth
 
 
 def recruit(reads, bait_fa, p: Params, wd, check=None) -> RecruitResult:
@@ -346,6 +351,7 @@ def recruit(reads, bait_fa, p: Params, wd, check=None) -> RecruitResult:
         with prof.seg("recruit.minimap2_filter"):
             new, hits = recruit_ids(bait_fa, reads, p, wd)
         before = len(got)
+        prev = dict(got) if walking else None
         got.update(new)
         if rnd == 0:
             res.cov_depth = cov_depth_of(hits, p.norm_window)
@@ -354,6 +360,12 @@ def recruit(reads, bait_fa, p: Params, wd, check=None) -> RecruitResult:
         if walking:
             tot = sum(got.values())
             nr_w = max(nr, int(tot / res.cov_depth) if res.cov_depth > 0 else nr)
+            if p.recruit_walk_max_bp > 0 and nr_w > p.recruit_walk_max_bp:
+                # runaway guard: the walk left the mt (repeat-rich nuclear reads); keep the previous round's reads and rec.fq
+                got = prev
+                res.round_log.append({"round": rnd + 1, "bait_bp": nr_w, "recruited": len(prev) + sum(1 for k in new if k not in prev),
+                                      "walk": True, "walk_stop": "runaway"})
+                break
             kept, depth, sub, _ = normalise(got, nr_w, p, hits=None)
             res.walk_rounds += 1
             bait_bp = nr_w

@@ -43,8 +43,37 @@ def test_f1_block_is_min_of_query_and_target_span():
 def test_want_walk_trigger():
     q = Params()
     assert not rc._want_walk(None, 1000, 30.0, 30.0, replace(q, recruit_walk_rounds=0))       # off
-    assert rc._want_walk(None, 1000, 30.0, 30.0, q)                                            # no next bait: stalled
-    assert rc._want_walk(None, 1000, 50.0, 3.0, q) is True                                     # deep by bases/bait, shallow locally
+    assert not rc._want_walk(None, 1000, 30.0, 30.0, q)                                        # nobait: no bait but deep -> no walk
+    assert rc._want_walk(None, 1000, 50.0, 3.0, q) is True                                     # no bait, shallow locally
+    assert rc._want_walk(None, 1000, 5.0, 5.0, q) is True
+    s = replace(q, recruit_walk_trigger="spec")                                                 # legacy t16d OR rule
+    assert rc._want_walk(None, 1000, 30.0, 30.0, s)
+    assert rc._want_walk(None, 1000, 50.0, 3.0, s) is True
+
+
+def test_want_walk_nobait_needs_no_next_bait(tmp_path, monkeypatch):
+    # integ_r1: a non-empty next sDBG bait never triggers walking under the default trigger, even if it does not grow
+    q = Params()
+    nxt = tmp_path / "n.fa"
+    nxt.write_text(">n\nACGT\n")
+    monkeypatch.setattr(rc, "seed_nonredundant", lambda f: 900)
+    assert not rc._want_walk(str(nxt), 1000, 3.0, 3.0, q)                                      # bait exists (<= 1.2x), shallow
+    assert rc._want_walk(str(nxt), 1000, 3.0, 3.0, replace(q, recruit_walk_trigger="spec"))
+
+
+@need_mm2
+def test_walk_runaway_guard_keeps_previous_round(tmp_path):
+    g = _rand(20000, 11)
+    reads = [("r0", g[0:5000]), ("r1", g[3000:8000]), ("r2", g[6000:11000])]
+    fq = tmp_path / "reads.fq"
+    fq.write_text("".join(f"@{n}\n{s}\n+\n{'I' * len(s)}\n" for n, s in reads))
+    bait = tmp_path / "bait.fa"
+    bait.write_text(f">s\n{g[:2000]}\n")
+    q = replace(Params(), threads=2, recruit_walk_max_bp=1)
+    res = rc.recruit(str(fq), str(bait), q, tmp_path / "w", check=lambda f: (False, None))
+    names = {l[1:].strip() for i, l in enumerate(open(res.rec_fq)) if i % 4 == 0}
+    assert names == {"r0"} and res.n_reads == 1 and res.walk_rounds == 0
+    assert res.round_log[-1].get("walk_stop") == "runaway"
 
 
 @need_mm2
