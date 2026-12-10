@@ -327,6 +327,33 @@ def dedup_extras(main, extras: list, p: Params) -> tuple[list, dict]:
     return kept, dropped
 
 
+GRAPH_TWIN_MIN = 0.95      # mutual canonical k-mer containment for a graph twin (same molecule, not merely overlapping)
+
+
+def graph_twin(cand, graph_cands: list, p: Params):
+    """Graph path of a winner that has none (seed / flye source): the candidate in graph_cands (sDBG, carries segs) that is the same
+    molecule -- same circularity and mutual canonical k-mer containment >= GRAPH_TWIN_MIN (strand / rotation invariant, k =
+    p.extra_dup_k).  Used only for the GFA diagnostics (mito.gfa P line, mito.paths.tsv, FASTA graph_path); the chosen sequence
+    is never changed.  Returns (twin or None, min containment); ties keep the first (graph_cands order)."""
+    if getattr(cand, "segs", None) or not cand.seq:
+        return None, 0.0
+    k = max(1, int(getattr(p, "extra_dup_k", 15)))
+    circ0 = bool(paths.e1_of(cand))
+    kc = _canon_kmers(cand.seq, k, circ0)
+    best, bc = None, 0.0
+    for g in graph_cands:
+        if not getattr(g, "segs", None) or not g.seq or bool(paths.e1_of(g)) != circ0:
+            continue
+        kg = _canon_kmers(g.seq, k, circ0)
+        if not kc or not kg:
+            continue
+        shared = len(kc & kg)
+        c = min(shared / len(kc), shared / len(kg))
+        if c >= GRAPH_TWIN_MIN and c > bc:
+            best, bc = g, c
+    return best, bc
+
+
 def try_ordered(ordered: list, build, p: Params):
     """Run ``build(candidate) -> value, decision`` with bounded fallback.
 
