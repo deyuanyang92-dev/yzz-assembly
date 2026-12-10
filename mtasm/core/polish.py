@@ -4,8 +4,23 @@ vote for the inserted sequence before the position. A change is made only with c
 (>= polish_homopolymer_frac for an indel inside a homopolymer run, where HiFi/ONT errors concentrate). At most polish_rounds rounds;
 stop early when a round makes 0 changes. Each round is accepted only when the voting reads agree better with the new sequence (evidence
 guard, T16a R2). Thresholds: config.Params.polish_*.
+
+polish_hp (2026-12-10, ERR14209174: a correct C10 run 100 bp after a length-variable AT repeat was polished to C9):
+- outlier filter divergence = gap-compressed (polish_outlier_metric "de"): with NM / block length every read spanning a length-variable
+  repeat (an allele 100-400 bp off the assembly is one long indel) looked like a NUMT read and was dropped, so the site was voted by
+  4 of 22 reads (3 C9 : 1 C10). Old metric: polish_outlier_metric="nm".
+- homopolymer run vote (polish_hp_run_vote): an indel in a run of >= polish_hp_min_run identical bases is decided per run, not per
+  position: each read (deduplicated by name) that spans the run with both flanking bases aligned gives the run length it carries (run
+  bases - deleted run bases + inserted copies of the run base, at either run end); a read with any other change inside the run or at its
+  flanks counts as spanning but votes no length. The run is set to the top length when that length differs from the reference, has
+  >= polish_min_cov reads and > polish_hp_run_frac of the spanning reads (a clear read majority, also in low-complexity sequence).
+  A repeat where reads disagree (AT microsatellite) has no such majority and is left alone. Off: the per-position
+  polish_homopolymer_frac rule (old).
+- kept-read floor (polish_min_kept_frac, polish_all only): no edit at a site where the outlier filter dropped more than half of the
+  assigned reads covering it (the remnant is not a representative sample).
 """
 from __future__ import annotations
+from bisect import bisect_right
 from collections import Counter, defaultdict
 from typing import NamedTuple
 import numpy as np
@@ -58,14 +73,166 @@ class Edit(NamedTuple):
     payload: object
 
 
-def vote_edits_cov(seq: str, pafs, p: Params) -> tuple:
+def hp_runs(seq: str, min_run: int) -> list:
+    """[(start, length, base)] of every run of >= min_run identical bases on the circle seq (start in [0, L); a run across the origin
+    starts near the end and wraps). A sequence of one base only has no run."""
+    L = len(seq)
+    if L == 0 or len(set(seq)) < 2:
+        return []
+    runs, i = [], 0
+    while i < L:
+        j = i
+        while j < L and seq[j] == seq[i]:
+            j += 1
+        runs.append([i, j - i, seq[i]])
+        i = j
+    if len(runs) > 1 and runs[0][2] == runs[-1][2]:          # wrap: the first run continues the last one
+        runs[-1][1] += runs[0][1]
+        runs.pop(0)
+    return [tuple(r) for r in runs if r[1] >= min_run]
+
+
+def _run_obs(evs: list, A: int, B: int, base: str):
+    """Run length a read carries for the run occupying ext positions [A, B) (flank bases A-1 and B aligned), or None when the read has any
+    other change inside the run or at its flanks. evs: [(t, op, arg)] of the alignment's '*', '-', '+' ops (target coordinates, sorted)."""
+    n = B - A
+    i = bisect_right(evs, (A - 1, "")) - 1
+    i = max(i, 0)
+    while i < len(evs) and evs[i][0] <= B:
+        t, op, arg = evs[i]
+        i += 1
+        if op == "*":
+            if A - 1 <= t <= B:
+                return None
+        elif op == "-":
+            e = t + len(arg)
+            if e <= A - 1 or t > B:
+                continue
+            if t >= A and e <= B:
+                n -= len(arg)
+            else:
+                return None
+        elif op == "+":
+            if A <= t <= B:
+                if set(arg.upper()) == {base}:
+                    n += len(arg)
+                else:
+                    return None
+    return n
+
+
+def hp_run_votes(seq: str, pafs, p: Params, runs=None) -> dict:
+    """{(start, length, base): Counter(run length -> reads)} plus key None per run -> spanning reads, for the runs (default all hp_runs)
+    of seq. Reads are deduplicated by name per run (a read counts once even when two of its alignments span the run, e.g. in the pad
+    copy). A spanning read with another change at the run (see _run_obs) is counted in the spanning total only."""
+    L = len(seq)
+    runs = hp_runs(seq, p.polish_hp_min_run) if runs is None else runs
+    if not runs or L == 0:
+        return {}
+    occ = []                                       # (A, B, run index) on the extended reference: the run and its pad copies
+    for k, (s, n, b) in enumerate(runs):
+        occ.append((s, s + n, k))
+    occ.sort()
+    starts = [o[0] for o in occ]
+    seen: dict = defaultdict(set)                  # run index -> read names already counted
+    votes: dict = {k: Counter() for k in range(len(runs))}
+    span: Counter = Counter()
+    for a in pafs:
+        cs = a.tags.get("cs") if hasattr(a, "tags") else None
+        if not cs:
+            continue
+        evs = []
+        t = a.tstart
+        for op, arg in parse_cs(cs):
+            if op == ":":
+                t += arg
+            elif op == "=":
+                t += len(arg)
+            elif op == "*":
+                evs.append((t, op, arg)); t += 1
+            elif op == "-":
+                evs.append((t, op, arg)); t += len(arg)
+            elif op == "+":
+                evs.append((t, op, arg))
+        # every copy of the circle inside [tstart, tend): offsets 0, L, 2L ... (ext_seq pads with the start of seq)
+        for off in range(0, a.tend + 1, L):
+            lo = bisect_right(starts, a.tstart + 1 - off - 1)          # runs with A - 1 >= tstart (A >= tstart + 1)
+            for j in range(lo, len(occ)):
+                A0, B0, k = occ[j]
+                A, B = A0 + off, B0 + off
+                if A - 1 < a.tstart:
+                    continue
+                if B + 1 > a.tend:
+                    break
+                if a.qname in seen[k]:
+                    continue
+                seen[k].add(a.qname)
+                span[k] += 1
+                n = _run_obs(evs, A, B, runs[k][2])
+                if n is not None:
+                    votes[k][n] += 1
+    out = {}
+    for k, r in enumerate(runs):
+        if span[k]:
+            c = votes[k]
+            c[None] = span[k]
+            out[r] = c
+    return out
+
+
+def _hp_run_edits(seq: str, pafs, p: Params, runs) -> list:
+    """Edits of the homopolymer run vote (module doc) for the candidate runs."""
+    L = len(seq)
+    edits = []
+    for (s, n, b), c in hp_run_votes(seq, pafs, p, runs).items():
+        tot = c[None]
+        lens = [(v, ln) for ln, v in c.items() if ln is not None]
+        if not lens:
+            continue
+        v, ln = max(lens)
+        if ln == n or v < p.polish_min_cov or tot < p.polish_min_cov or v <= p.polish_hp_run_frac * tot:
+            continue
+        if ln > n:
+            edits.append(Edit(s % L, "ins", b * (ln - n)))
+        else:
+            edits.extend(Edit((s + i) % L, "del", None) for i in range(n - ln))
+    return edits
+
+
+def _span_cov(L: int, pafs) -> np.ndarray:
+    """Per-position count of alignments whose [tstart, tend) covers it (circle coordinates)."""
+    return coverage_from_ranges(L, [(a.tstart, a.tend - a.tstart) for a in pafs]) if pafs else np.zeros(L, np.int64)
+
+
+def vote_edits_cov(seq: str, pafs, p: Params, cov_all=None) -> tuple:
     """Vote only (nothing is written back): (list[Edit], cov ndarray over seq). pafs: PAFs (with cs) of reads mapped to seq extended by a
-    pad copy (circ.ext_seq). Same thresholds as polish (polish_min_cov / polish_min_frac / polish_homopolymer_frac)."""
+    pad copy (circ.ext_seq). Same thresholds as polish (polish_min_cov / polish_min_frac / polish_homopolymer_frac; homopolymer run
+    vote, polish_hp_run_*). cov_all: span coverage of all assigned alignments before the outlier filter (polish_all); with
+    polish_min_kept_frac > 0 an edit needs the kept alignments (pafs) to cover >= that fraction of it."""
     L = len(seq)
     spans: list = []                       # (start, length) of every covered stretch; counted in one numpy pass below
     sub: dict = defaultdict(Counter)       # pos -> alt base counts
     dele: Counter = Counter()              # pos -> reads with this base deleted
     ins: dict = defaultdict(Counter)       # pos (insert before) -> inserted sequence counts
+    run_vote = p.polish_hp_run_vote
+    hp_votes: Counter = Counter()                  # run vote: reads with a pure run-length indel per run (candidate runs)
+    inside: dict = {}                              # position -> the run (>= polish_hp_min_run) containing it
+    if run_vote:
+        for r in hp_runs(seq, p.polish_hp_min_run):
+            for i in range(r[1]):
+                inside[(r[0] + i) % L] = r
+
+    def _run_of_ins(t: int, x: str):
+        """The run an insertion of x before t lengthens (x = copies of the run base, at the start / inside of the run at t or right
+        after the run ending at t-1), else None."""
+        if len(set(x)) != 1:
+            return None
+        for q in (t % L, (t - 1) % L):
+            r = inside.get(q)
+            if r is not None and r[2] == x[0]:
+                return r
+        return None
+
     for a in pafs:
         if "cs" not in a.tags:
             continue
@@ -81,11 +248,19 @@ def vote_edits_cov(seq: str, pafs, p: Params) -> tuple:
                 t += 1
             elif op == "-":
                 spans.append((t, len(arg)))
-                for x in range(t, t + len(arg)):
-                    dele[x % L] += 1
+                r = inside.get(t % L) if run_vote else None
+                if r is not None and all(inside.get(x % L) == r for x in range(t, t + len(arg))):
+                    hp_votes[r] += 1               # deletion of run bases only: decided by the run vote
+                else:                              # any other deletion (also one reaching past a run): per-position rule
+                    for x in range(t, t + len(arg)):
+                        dele[x % L] += 1
                 t += len(arg)
             elif op == "+":
-                ins[t % L][arg] += 1
+                r = _run_of_ins(t, arg) if run_vote else None
+                if r is not None:
+                    hp_votes[r] += 1               # copies of the run base: decided by the run vote
+                else:
+                    ins[t % L][arg] += 1
     cov = coverage_from_ranges(L, spans)
     edits: list = []
     for pos, c in sub.items():
@@ -106,6 +281,19 @@ def vote_edits_cov(seq: str, pafs, p: Params) -> tuple:
         need = p.polish_homopolymer_frac if hp else p.polish_min_frac
         if n_cov >= p.polish_min_cov and n >= p.polish_min_cov and n / max(n_cov, 1) >= need and n_all <= n_cov:
             edits.append(Edit(pos, "ins", s))
+    if run_vote:
+        cand = [r for r, v in hp_votes.items() if v >= p.polish_min_cov]
+        if cand:
+            red = _hp_run_edits(seq, pafs, p, cand)
+            if red:                                # a voted run owns its positions s .. s+n: no other edit there
+                own = set()
+                for (s, n, _b) in cand:
+                    if any(e.pos in {(s + i) % L for i in range(n + 1)} for e in red):
+                        own.update((s + i) % L for i in range(n + 1))
+                edits = [e for e in edits if e.pos not in own] + red
+    if cov_all is not None and p.polish_min_kept_frac > 0 and edits:
+        kept = _span_cov(L, pafs)
+        edits = [e for e in edits if kept[e.pos] >= p.polish_min_kept_frac * cov_all[e.pos]]
     return edits, cov
 
 
@@ -114,10 +302,11 @@ def vote_edits(seq: str, pafs, p: Params) -> list:
     return vote_edits_cov(seq, pafs, p)[0]
 
 
-def _vote_round(seq: str, pafs, p: Params) -> tuple:
-    """Apply the majority-vote edits of pafs (alignments to seq extended by a pad copy) to seq. Returns (new_seq, stats dict)."""
+def _vote_round(seq: str, pafs, p: Params, cov_all=None) -> tuple:
+    """Apply the majority-vote edits of pafs (alignments to seq extended by a pad copy) to seq. Returns (new_seq, stats dict).
+    cov_all: see vote_edits_cov."""
     L = len(seq)
-    edits, cov = vote_edits_cov(seq, pafs, p)
+    edits, cov = vote_edits_cov(seq, pafs, p, cov_all=cov_all)
     nsub = sum(e.kind == "sub" for e in edits)
     ndel = sum(e.kind == "del" for e in edits)
     nins = sum(e.kind == "ins" for e in edits)
@@ -148,8 +337,11 @@ def _round(seq: str, reads, p: Params, workdir=None, pafs=None) -> tuple:
     return _vote_round(seq, pafs, p)
 
 
-def _divergence(a) -> float:
-    """Per-base divergence of one alignment: NM / alignment block length; else minimap2 de tag, else 1 - identity."""
+def _divergence(a, metric: str = "nm") -> float:
+    """Per-base divergence of one alignment. metric "nm": NM / alignment block length; else minimap2 de tag, else 1 - identity.
+    metric "de": gap-compressed divergence (minimap2 de tag: an indel of any length is one difference); else NM as above."""
+    if metric == "de" and "de" in a.tags:
+        return float(a.tags["de"])
     if "NM" in a.tags and a.alen:
         return float(a.tags["NM"]) / a.alen
     if "de" in a.tags:
@@ -170,7 +362,7 @@ def _outlier_filter(pafs: list, p: Params) -> list:
     of the reads assigned to one replicon (NUMT / foreign / other-haplotype reads sit far above the bulk). Adaptive: no fixed identity."""
     if len(pafs) < 3:
         return list(pafs)
-    d = np.array([_divergence(a) for a in pafs])
+    d = np.array([_divergence(a, p.polish_outlier_metric) for a in pafs])
     m = float(np.median(d))
     mad = float(np.median(np.abs(d - m)))
     cut = m + max(p.polish_outlier_floor, p.polish_outlier_mad * mad)
@@ -280,7 +472,8 @@ def polish_all(seqs: dict, reads, p: Params | None = None, workdir=None, extra: 
                 s["no_reads"] = True
                 active.discard(k)
                 continue
-            new, st = _vote_round(cur[k], pafs, p)
+            cov_all = _span_cov(len(cur[k]), allp[k]) if p.polish_min_kept_frac > 0 and len(pafs) < len(allp[k]) else None
+            new, st = _vote_round(cur[k], pafs, p, cov_all)
             if st["changes"] == 0:
                 s["rounds"] += 1
                 s["per_round"].append(st)
