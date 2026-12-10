@@ -241,6 +241,11 @@ class Params:
     polish_outlier_floor: float = 0.01      # R1: assigned reads with divergence > median + max(this, polish_outlier_mad * MAD) are not used to polish
     polish_outlier_mad: float = 3.0
     polish_hp_min_run: int = 3              # S7: an indel inside a run of >= this many identical bases is homopolymer-type
+    # polish_hp (2026-12-10, ERR14209174 C10 run next to the AT repeat): see core/polish.py module doc
+    polish_outlier_metric: str = "de"       # outlier-filter divergence: "de" = gap-compressed (minimap2 de; one indel = one event), "nm" = NM / block (old)
+    polish_hp_run_vote: bool = True         # homopolymer indels decided per run by the read-deduplicated run-length majority (False: old per-position 0.7 rule)
+    polish_hp_run_frac: float = 0.5         # run vote: the top run length needs > this fraction of the reads spanning the run (and >= polish_min_cov reads)
+    polish_min_kept_frac: float = 0.5       # polish_all: no edit where the outlier filter kept < this fraction of the assigned reads covering the site (0 = off)
 
     # --- canon (5.8) / decide (5.9), S7 ---
     canon_skip_clean: bool = True           # S9 CPU: skip pass 2 when pass 1 saw one clean COX1 hit (no frameshift split)
@@ -412,7 +417,8 @@ STAGE_OWN_FIELDS: dict = {
         "redundant_ext_identity", "redundant_zero_identity", "foreign_f1_min_pid",
         # core/polish.py
         "polish_rounds", "polish_min_cov", "polish_min_frac", "polish_homopolymer_frac", "polish_hp_min_run",
-        "polish_compete", "polish_outlier_floor", "polish_outlier_mad",
+        "polish_compete", "polish_outlier_floor", "polish_outlier_mad", "polish_outlier_metric", "polish_hp_run_vote",
+        "polish_hp_run_frac", "polish_min_kept_frac",
         # core/canon.py
         "canon_skip_clean", "canon_passes", "canon_stable_tol"}),
 }
@@ -489,6 +495,7 @@ def preset(platform: str = "HIFI") -> Params:
         return Params(sync_delta=0.25, sdbg_ell=(24, 48, 96))
     if platform == "ONT":
         return Params(platform="ONT", sync_k=21, polish_rounds=4, polish_outlier_floor=0.05,   # ONT reads are ~90-95 % identical, edits are many
+                      polish_outlier_metric="nm", polish_hp_run_vote=False,   # polish_hp: validated on HiFi only; ONT homopolymer calls are biased
                       recruit_min_identity=0.8, rel_min=0.2, map_preset="map-ont",
                       overlap_identity=0.95, tandem_identity=0.95)   # R6: ONT end overlaps / tandem copies are ~95 %, not 99 %
     raise ValueError(f"unknown platform {platform}")

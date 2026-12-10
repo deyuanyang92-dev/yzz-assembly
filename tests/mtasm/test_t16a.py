@@ -112,7 +112,7 @@ def test_polish_guard_rejects_round_that_hurts(tmp_path, monkeypatch):
     rnd = random.Random(9)
     truth = _rand(rnd, 5000)
     _fq(tmp_path / "r.fq", _reads(rnd, truth, 60))
-    bad = lambda seq, pafs, p: (_mut(random.Random(3), seq, 50), {"sub": 50, "del": 0, "ins": 0, "changes": 50, "mean_depth": 10.0})
+    bad = lambda seq, pafs, p, cov_all=None: (_mut(random.Random(3), seq, 50), {"sub": 50, "del": 0, "ins": 0, "changes": 50, "mean_depth": 10.0})
     monkeypatch.setattr(polish, "_vote_round", bad)
     pol = polish.polish_all({"x": truth}, str(tmp_path / "r.fq"), Params(threads=4), tmp_path)
     assert pol["x"][0] == truth and pol["x"][1]["suspect"] and pol["x"][1]["suspect_rounds"] == [1] and pol["x"][1]["changes"] == 0
