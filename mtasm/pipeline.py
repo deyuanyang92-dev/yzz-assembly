@@ -325,8 +325,12 @@ def _core(run: Run, reads: str, assembler: str, comps_cache: dict, outjson: Path
                 results, span_info = bridge.rescue(results, lambda: [r.seq for r in read_fastx(asm_reads)], p)
             cands, unres = paths.candidates_from_sdbg(results, p, reads, wd)
         from mtasm.core import arbitrate as arb
+        evd = (getattr(run, "status", None) or {}).get("evidence") or {}
+        dep = [x for x in (evd.get("recruit_depth"), evd.get("recruit_cov_depth")) if x]
+        low_depth = bool(dep) and p.arb_meta_depth > 0 and min(dep) < p.arb_meta_depth      # LC3: flye --meta candidate
         with prof.seg("core.arbitrate"):
-            ordered, table = arb.arbitrate(cands, reads, seed_info, p, wd)
+            ordered, table = arb.arbitrate(cands, reads, seed_info, p, wd, **({"low_depth": True} if low_depth else {}))
+        warns.extend(f"consensus_frameshift:{g}" for g in arb.consensus_frameshift(table))      # LC5
         legacy = bool(table and table[0].get("legacy_sdbg_only"))
         arb_fallback = None
         extra_dropped_info, extra_kept_info = {}, []
@@ -529,9 +533,19 @@ def mitom_required(annotate: str) -> str | None:
 # before the core; E2 after the core only when the result is not clean_complete and has a depth / repeat-span reason; E3 the seed is
 # foreign_only / not_found (resample, rerun the seed on the larger sample, recruit from scratch). escalate_depth <= 0 (--no-escalate): off.
 # ---------------------------------------------------------------------------------------------------------------------
+# LC4 (t16d): a sample holding >= this fraction of the input is the input (same threshold as seed.seed_syncasm near_full):
+# no escalation level (it would rerun on the same reads), and a foreign_only strong seed gets the weak retry automatically.
+SAMPLE_EXHAUSTED_FRAC = 0.95
+
+
+def _exhausted(info: dict) -> bool:
+    return info.get("frac", 1.0) >= SAMPLE_EXHAUSTED_FRAC
+
+
 def _next_limit(p: Params, info: dict) -> int:
-    """Input size (bases) of the next escalation level, 0 when escalation is off, the data is already used in full, or the cap is reached."""
-    if p.escalate_depth <= 0 or info.get("frac", 1.0) >= 1.0:
+    """Input size (bases) of the next escalation level, 0 when escalation is off, the data is already used in full
+    (sample frac >= SAMPLE_EXHAUSTED_FRAC), or the cap is reached."""
+    if p.escalate_depth <= 0 or _exhausted(info):
         return 0
     cur = int(info["limit"])
     nxt = min(int(cur * p.escalate_mult), int(p.max_input_bases_cap))
@@ -613,7 +627,7 @@ def _skip_reason(p: Params, info: dict, rec: dict | None, terminal, assembler: s
         return f"max_steps:{lvl}"
     if run.over_budget():
         return "over_budget"
-    if info.get("frac", 1.0) >= 1.0:
+    if _exhausted(info):
         return "full_input_used"
     return "no_next_limit"
 
@@ -634,6 +648,8 @@ def _escalate_seed(run: Run, n: int, nlim: int, trig: str, inputs: list, info: d
     cap = int(p.syncasm_escalate_max_bases)
     # no-subset when the sample fits under the cap (10% slack: the size estimate of the sample file is not exact)
     p2 = dataclasses.replace(p, syncasm_max_bases=cap if nlim > cap else int(nlim * 1.1), syncasm_fallback_gb=0.0)
+    if _exhausted(i2):                                # LC4: the escalated sample is the whole input -> weak retry on foreign_only
+        p2 = dataclasses.replace(p2, seed_foreign_retry=True)
     r = sd.seed(i2["path"], p2, wd / "seed", seed_mode, final=True, fallback=False)
     sd_json = json.loads(json.dumps(r.__dict__, default=str))
     (wd / "seed").mkdir(parents=True, exist_ok=True)
@@ -721,10 +737,12 @@ def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=F
         run.status["tool_versions"] = _tool_versions()
         # ---- seed
         sj = run.work / "seed" / "seed.json"
-        st = run.stage("seed", [reads], [sj], extra=f"seed_mode={seed_mode}")
+        auto_retry = _exhausted(info) and not p.seed_foreign_retry      # LC4: no escalation can follow -> weak retry on foreign_only
+        st = run.stage("seed", [reads], [sj], extra=f"seed_mode={seed_mode}" + ("|auto_retry" if auto_retry else ""))
 
         def f_seed():
-            r = sd.seed(reads, p, run.work / "seed", seed_mode, final=(_next_limit(p, info) == 0))   # PLAN 10.3: the weak retry only when no further escalation can follow
+            ps = dataclasses.replace(p, seed_foreign_retry=True) if auto_retry else p
+            r = sd.seed(reads, ps, run.work / "seed", seed_mode, final=(_next_limit(p, info) == 0))   # PLAN 10.3: the weak retry only when no further escalation can follow
             atomic_write(sj, json.dumps(r.__dict__, default=str))
         run.timed("seed", f_seed, st)
         seed = json.loads(sj.read_text())
@@ -806,6 +824,10 @@ def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=F
             rec = json.loads(rj.read_text())
             rec_fq = rec["rec_fq"]
             ev.update(recruit_rounds=rec["rounds"], recruit_reads=rec["n_reads"], recruit_depth=round(rec["depth"], 1))
+            if rec.get("cov_depth"):
+                ev["recruit_cov_depth"] = round(rec["cov_depth"], 1)
+            if rec.get("walk_rounds"):
+                ev["recruit_walk_rounds"] = rec["walk_rounds"]
             if rec["low_depth"]:
                 ev["low_depth"] = True
             if rec["n_reads"] == 0:
@@ -872,6 +894,9 @@ def run_reads(inputs, outdir, p: Params | None = None, resume=False, keep_work=F
                 rec_fq, lvl = rec["rec_fq"], lvl + 1
                 info = ejd["sample"]
                 cache.pop("comps", None)                 # the cached sDBG is of the previous (smaller) recruited set
+                d0 = prev.get("depth") or 0.0
+                if ev.get("recruit_cov_depth") and d0 > 0:      # LC3: the seed-window depth scales with the merged read set
+                    ev["recruit_cov_depth"] = round(ev["recruit_cov_depth"] * rec["depth"] / d0, 1)
                 ev.update(recruit_reads=rec["n_reads"], recruit_depth=round(rec["depth"], 1))
                 ev.pop("low_depth", None)
                 if rec["low_depth"]:

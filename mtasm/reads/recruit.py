@@ -10,17 +10,22 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from mtasm import profile as prof, tools
 from mtasm.config import Params
-from mtasm.io.fastx import read_fastx
+from mtasm.io.fastx import read_fastx, write_fasta
 from mtasm.io.paf import read_paf
 from mtasm.reads.sample import keep, u_of
 
 
 def passes(a, seed_len: int, p: Params) -> bool:
-    """Strict filter of one PAF record (REVIEW_impl_v2_opus2 finding 5: short-seed rule)."""
+    """Strict filter of one PAF record (REVIEW_impl_v2_opus2 finding 5: short-seed rule).
+
+    LC1 (t16d): the aligned block is the shorter of the query / target spans, not PAF column 11.  Without -c, column 11 is
+    a chaining estimate: a (TA)n read chained over a ~200 bp bait-end repeat reported alen ~1080 with tend - tstart = 240
+    (lowcov REPORT A.2: 5 nuclear background reads in spike_v2 3x)."""
     lim = min(p.recruit_min_block, p.recruit_short_frac * seed_len)
     dv = a.tags.get("dv")                 # without -c, column 10 is only a chaining estimate: identity = 1 - dv when available
     ident = 1.0 - float(dv) if dv is not None else a.identity
-    if a.alen < lim or ident < p.recruit_min_identity:
+    block = min(a.qend - a.qstart, a.tend - a.tstart)
+    if block < lim or ident < p.recruit_min_identity:
         return False
     return a.qcov >= p.recruit_cover_frac or a.tstart < p.recruit_end_slack or a.tlen - a.tend < p.recruit_end_slack
 
@@ -130,6 +135,8 @@ class RecruitResult:
     closed: bool = False
     round_log: list = field(default_factory=list)
     end_depth_raw: dict = field(default_factory=lambda: {"left": 0.0, "right": 0.0})
+    cov_depth: float = 0.0      # LC2: median raw read count per window over the seed bait (round 1): a local depth (depth = bases / bait is inflated for a short bait)
+    walk_rounds: int = 0        # LC2: rounds whose bait was seed bait + recruited reads
 
 
 def _fastq_blocks(reads, bufsize: int = 1 << 24):
@@ -287,32 +294,96 @@ def seed_nonredundant(bait_fa) -> int:
     return sum(len(r.seq) for r in read_fastx(bait_fa))
 
 
+def cov_depth_of(hits: dict, window: int) -> float:
+    """Median raw alignment count per window over every bait target in hits (zero windows included)."""
+    cov, lengths = _window_depth(hits, max(1, window))
+    vals = []
+    for t, length in lengths.items():
+        c = cov.get(t, {})
+        vals.extend(c.get(w, 0) for w in range(max(1, (length + window - 1) // window)))
+    return float(statistics.median(vals)) if vals else 0.0
+
+
+def _walk_bait(seed_bait, rec_fq, out) -> str:
+    """LC2: next bait = the seed bait + every currently recruited read (read-walking)."""
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    recs = [(r.name, r.seq) for r in read_fastx(seed_bait)]
+    names = {n for n, _ in recs}
+    recs += [(r.name, r.seq) for r in read_fastx(rec_fq) if r.name not in names]
+    write_fasta(out, recs, width=0)
+    return str(out)
+
+
+def _want_walk(nxt, nr: int, depth: float, cov_depth: float, p: Params) -> bool:
+    """LC2 trigger: the next sDBG bait does not grow (<= recruit_walk_ratio x the current bait; no bait counts as 0) or the
+    recruit depth (min of bases / bait and the local seed-window depth) is < recruit_walk_depth."""
+    if p.recruit_walk_rounds <= 0:
+        return False
+    nb = seed_nonredundant(nxt) if nxt else 0
+    d = min(depth, cov_depth) if cov_depth > 0 else depth
+    return nb <= p.recruit_walk_ratio * nr or d < p.recruit_walk_depth
+
+
 def recruit(reads, bait_fa, p: Params, wd, check=None) -> RecruitResult:
-    """check(rec_fq) -> (closed: bool, next_bait_fa | None); None = single round."""
+    """check(rec_fq) -> (closed: bool, next_bait_fa | None); None = single round.
+
+    LC2 (t16d): when _want_walk() the recruit switches (for good) to read-walking: each next bait is the seed bait + the
+    recruited reads, until a round adds no read or recruit_walk_rounds rounds in total.  check() still runs on every
+    written rec.fq (early stop on a closed ring; the caller caches its sDBG), its next bait is ignored while walking.
+    While walking the depth is bases / max(last sDBG bait, bases / seed-window depth) and normalisation is global (the
+    per-window hits are against reads, not a reference)."""
     wd = Path(wd)
     wd.mkdir(parents=True, exist_ok=True)
     res = RecruitResult(rec_fq=str(wd / "rec.fq"))
+    seed_bait = bait_fa
     got: dict = {}
-    for rnd in range(max(1, p.recruit_rounds)):
+    walking = False
+    limit = max(1, p.recruit_rounds)
+    nr = 0
+    rnd = 0
+    while rnd < limit:
         with prof.seg("recruit.minimap2_filter"):
             new, hits = recruit_ids(bait_fa, reads, p, wd)
         before = len(got)
         got.update(new)
-        nr = seed_nonredundant(bait_fa)
-        kept, depth, sub, end_depth = normalise(got, nr, p, hits=hits)
+        if rnd == 0:
+            res.cov_depth = cov_depth_of(hits, p.norm_window)
+        if walking and len(got) == before:
+            break                                  # rec.fq (and the caller's cached sDBG) stay those of the previous round
+        if walking:
+            tot = sum(got.values())
+            nr_w = max(nr, int(tot / res.cov_depth) if res.cov_depth > 0 else nr)
+            kept, depth, sub, _ = normalise(got, nr_w, p, hits=None)
+            res.walk_rounds += 1
+            bait_bp = nr_w
+        else:
+            nr = seed_nonredundant(bait_fa)
+            kept, depth, sub, end_depth = normalise(got, nr, p, hits=hits)
+            res.end_depth_raw = end_depth
+            bait_bp = nr
         res.rounds = rnd + 1
         res.depth, res.subsampled = depth, sub
-        res.end_depth_raw = end_depth
-        res.round_log.append({"round": rnd + 1, "bait_bp": nr, "recruited": len(got), "new": len(got) - before, "depth": round(depth, 2)})
+        res.round_log.append({"round": rnd + 1, "bait_bp": bait_bp, "recruited": len(got), "new": len(got) - before,
+                              "depth": round(depth, 2), **({"walk": True} if walking else {})})
         with prof.seg("recruit.write_reads"):
             res.n_reads, res.bases = _write_reads(reads, set(kept), res.rec_fq)
+        rnd += 1
         if check is None:
             break
         closed, nxt = check(res.rec_fq)
         if closed:
             res.closed = True
             break
-        if not nxt or rnd + 1 >= p.recruit_rounds or len(got) == before and rnd > 0:
+        if not walking and _want_walk(nxt, nr, depth, res.cov_depth, p):
+            walking = True
+            limit = max(limit, p.recruit_walk_rounds)
+        if walking:
+            if rnd >= limit:
+                break
+            bait_fa = _walk_bait(seed_bait, res.rec_fq, wd / f"walk{rnd}" / "bait.fa")
+            continue
+        if not nxt or rnd >= p.recruit_rounds or len(got) == before and rnd > 1:
             break
         bait_fa = nxt
     res.low_depth = res.depth < p.min_depth
