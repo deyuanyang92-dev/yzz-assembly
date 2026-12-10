@@ -34,6 +34,7 @@ class Metric:
     demote: int = 0
     frame_warn: list = field(default_factory=list)
     indel_bad: int = 0          # LC5: candidate-specific indel sites agreed by < arb_indel_support of the spanning reads
+    indel_cds: int = 0          # integ_r1: of those, frame-breaking (len % 3 != 0) sites inside a PCG hit (ranked first)
     foreign: bool = False
     veto: list = field(default_factory=list)
     seq: str = ""
@@ -66,7 +67,8 @@ def rank_key(m, p: Params):
         src = SRC_ORDER.index(source)
     except ValueError:
         src = len(SRC_ORDER)
-    return (not bool(_get(m, "veto", [])), _get(m, "pcg", 0), -_get(m, "demote", 0), -_get(m, "indel_bad", 0),
+    cds = _get(m, "indel_cds", 0) if p.arb_indel_cds_first else 0
+    return (not bool(_get(m, "veto", [])), _get(m, "pcg", 0), -_get(m, "demote", 0), -cds, -_get(m, "indel_bad", 0),
             -len(_get(m, "frame_warn", []) or []),
             min(_get(m, "span", 0), p.arb_span_cap),
             round(_get(m, "consist", 0.0), 2),
@@ -245,6 +247,11 @@ def _support(reads: list, lo: int, hi: int, L: int, circular: bool) -> tuple:
     return span, agree
 
 
+def cds_frameshift(pos: int, seq: str, pcg_iv) -> bool:
+    """integ_r1: an indel of len(seq) % 3 != 0 at 0-based pos inside a PCG hit interval [s, e) breaks that PCG's frame."""
+    return len(seq) % 3 != 0 and any(s <= pos < e for s, e in pcg_iv or [])
+
+
 def indel_support(metrics: list, p: Params, wd) -> dict:
     """LC5: for every ordered pair (X, Y) of non-junk candidates, map Y to X (asm5, cs) and test each X-specific indel
     (<= arb_indel_max bp) against X's own read alignments.  A site counts against X when >= arb_indel_min_span reads span
@@ -295,8 +302,10 @@ def indel_support(metrics: list, p: Params, wd) -> dict:
             if alt:
                 t, op, s, _a = hits[0]
                 bad.append({"pos": t, "op": op, "seq": s, "span": span, "agree": agree,
-                            "alt": alt[0], "alt_span": alt[1], "alt_agree": alt[2]})
+                            "alt": alt[0], "alt_span": alt[1], "alt_agree": alt[2],
+                            "cds": cds_frameshift(t, s, getattr(x, "_pcg_iv", None))})
         x.indel_bad = len(bad)
+        x.indel_cds = sum(b["cds"] for b in bad)
         if bad:
             out[x.id] = bad
     return out
@@ -412,6 +421,7 @@ def _genes(metrics: list[Metric], p: Params, wd: Path) -> None:
         for m in metrics:
             g = gs[m.id]
             m.pcg, m.frame_warn, m.foreign = len(g.pcg), list(g.frame_warn), bool(g.foreign)
+            m._pcg_iv = [(h.qstart - 1, h.qend) for h in g.hits if h.gene in p.pcg_names]
     except Exception:
         # Core gene detection remains the authority.  If the QC database is
         # unavailable, retain candidates and rank without frame information.
@@ -426,7 +436,7 @@ def _genes(metrics: list[Metric], p: Params, wd: Path) -> None:
 
 def _write_table(table: list[dict], path: Path) -> None:
     cols = ("rank", "source", "id", "kind", "length", "span", "span_ratio", "clipped", "zero_win",
-            "consist", "edits_kb", "pcg", "demote", "indel_bad", "frame_warn", "foreign", "veto")
+            "consist", "edits_kb", "pcg", "demote", "indel_cds", "indel_bad", "frame_warn", "foreign", "veto")
     with open(path, "w") as fh:
         fh.write("\t".join(cols) + "\n")
         for row in table:

@@ -125,6 +125,9 @@ class Params:
     arb_indel_max: int = 20
     arb_indel_min_span: int = 3
     arb_indel_support: float = 0.5
+    # integ_r1: rank unsupported frame-breaking indels inside a PCG hit before the other unsupported indels (q22 10x: seed
+    # ND5 +C vs flye TATAT in a non-coding STR, both indel_bad 1); False = t16d ranking
+    arb_indel_cds_first: bool = True
     # L6 extra replicons: an extra non-vetoed sDBG candidate is dropped as a copy of the main (rotation / reverse
     # complement / EC-vs-raw near-identical version) when >= extra_dup_contain of its canonical k-mers (k = extra_dup_k,
     # min of forward / reverse complement) occur in main + already accepted extras.  k = 15 (not 31): a 1 % point-mutant
@@ -417,7 +420,7 @@ STAGE_OWN_FIELDS: dict = {
 STAGE_OWN_FIELDS["core"] = STAGE_OWN_FIELDS["core"] | frozenset({
     "sdbg_ec", "ec_min_reads", "ec_min_keep_frac", "arb_sources", "arb_span_min",
     "arb_consist_min", "arb_span_cap", "arb_max_tries", "extra_dup_k", "extra_dup_contain",
-    "arb_meta_depth", "arb_indel_max", "arb_indel_min_span", "arb_indel_support"})
+    "arb_meta_depth", "arb_indel_max", "arb_indel_min_span", "arb_indel_support", "arb_indel_cds_first"})
 
 # Fields in no stage hash, with the reason they cannot change a cached stage's result.
 NO_RESULT_FIELDS: dict = {

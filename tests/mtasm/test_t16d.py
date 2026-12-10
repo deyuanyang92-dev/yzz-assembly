@@ -296,3 +296,23 @@ def test_lc5_unsupported_insertion_penalised_against_revcomp_alternative(tmp_pat
     by = {m.id: m for m in ms}
     assert by["bad"].indel_bad >= 1 and by["good"].indel_bad == 0
     assert sites["bad"][0]["alt"] == "good" and sites["bad"][0]["alt_agree"] >= 0.5 * sites["bad"][0]["alt_span"]
+
+
+# ------------------------------------------------------------------------------------------------ integ_r1 indel_cds
+def test_cds_frameshift_site():
+    iv = [(1988, 3692)]
+    assert arb.cds_frameshift(2337, "G", iv)                    # 1 bp inside a PCG: frame-breaking
+    assert not arb.cds_frameshift(2337, "GTA", iv)              # in-frame codon indel
+    assert not arb.cds_frameshift(6607, "TATAT", iv)            # outside every PCG (non-coding STR)
+    assert not arb.cds_frameshift(2337, "G", None)
+
+
+def test_rank_cds_indel_before_noncoding_indel():
+    # q22 10x (integ_r1): seed has an unsupported +C in ND5, flye an unsupported TATAT in a non-coding STR, both indel_bad 1
+    base = dict(veto=[], pcg=13, demote=0, indel_bad=1, frame_warn=["ND2", "ND5"], span=6, consist=1.0, edits_kb=0.0)
+    seed = dict(base, id="arb1_seed_x", source="seed", indel_cds=1)
+    flye = dict(base, id="arb2_flye_y", source="flye", indel_cds=0, span=12)
+    q = Params()
+    assert max([seed, flye], key=lambda m: arb.rank_key(m, q))["source"] == "flye"
+    old = replace(q, arb_indel_cds_first=False)                  # t16d ranking: the source order breaks the tie
+    assert max([seed, flye], key=lambda m: arb.rank_key(m, old))["source"] == "seed"
