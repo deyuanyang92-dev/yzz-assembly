@@ -150,3 +150,65 @@ def test_haliclystus_himt_topo(tmp_path):
         res[run] = acc.score(run, 'himt', rd + '/himt', tt[run], rd, str(tmp_path / run), annot_fn=fake_annot)
     assert res['ERR6897437']['S-topo'] is True and res['ERR6897437']['itr5'] == 891 and res['ERR6897437']['itr3'] == 892
     assert res['ERR6897438']['S-topo'] is False and res['ERR6897438']['S-len'] is False
+
+
+# ---- masked read_adjudicated truth (heteroplasmic mask: S-id / S-len outside the mask, mask segment within read q05-q95) ----------------
+def score_masked(tmp, truth, cand, mask='6990-7610', lo_hi=('500', '800'), source='read_adjudicated'):
+    os.makedirs(tmp + '/truth', exist_ok=True)
+    open(tmp + '/truth/R1.fa', 'w').write('>t\n' + truth + '\n')
+    head = 'run\tspecies\ttruth_source\taccession\tlength\ttopology\tmask'
+    val = 'R1\tX_y\t%s\tACC1\t%d\tcircular\t%s' % (source, len(truth), mask)
+    if lo_hi is not None:
+        head += '\tmask_len_lo\tmask_len_hi'; val += '\t%s\t%s' % lo_hi
+    tt = tmp + '/truth/tt.tsv'; open(tt, 'w').write(head + '\n' + val + '\n')
+    od = tmp + '/runs/tool/R1'; os.makedirs(od, exist_ok=True)
+    open(od + '/final_mt.fa', 'w').write('>c1 circular=yes\n' + cand + '\n')
+    trow = acc.read_truth(tt)['R1']
+    return acc.score('R1', 'tool', tmp + '/runs/tool', trow, tmp + '/runs', tmp + '/work', annot_fn=fake_annot)
+
+@pytest.fixture
+def hetero():
+    L, R = rnd(7000, 31), rnd(7000, 32)
+    return L, R, L + 'AT' * 300 + R          # 600 bp AT repeat at 7000-7600; mask 6990-7610 (620 bp)
+
+def test_masked_segment_in_range_passes(tmp_path, hetero):
+    L, R, t = hetero
+    r = score_masked(str(tmp_path), t, L + 'AT' * 340 + R)      # +80 bp inside the mask (raw len_delta over the 73 bp tolerance)
+    assert r['len_delta'] == 80 and r['mask_seg_len'] == '700' and r['mask_len_range'] == '500-800'
+    assert r['len_delta_outmask'] == 0 and r['id_outmask'] == 1.0
+    assert r['S-len'] is True and r['S-id'] is True and r['strict_pass'] is True, r
+
+def test_masked_segment_out_of_range_fails(tmp_path, hetero):
+    L, R, t = hetero
+    r = score_masked(str(tmp_path), t, L + 'AT' * 340 + R, lo_hi=('500', '650'))
+    assert r['mask_seg_len'] == '700' and r['S-len'] is False and r['strict_pass'] is False
+
+def test_masked_outside_insertion_fails(tmp_path, hetero):
+    L, R, t = hetero
+    r = score_masked(str(tmp_path), t, L + 'AT' * 300 + R[:3000] + rnd(100, 77) + R[3000:])
+    assert r['len_delta_outmask'] == 100 and r['S-len'] is False and r['strict_pass'] is False
+
+def test_masked_outside_1bp_error_counted(tmp_path, hetero):
+    L, R, t = hetero
+    r = score_masked(str(tmp_path), t, L + 'AT' * 300 + R[:3000] + R[3001:])
+    assert r['id_outmask'] < 1.0 and r['len_delta_outmask'] == -1 and r['S-len'] is True
+
+def test_masked_no_range_columns_is_na(tmp_path, hetero):
+    L, R, t = hetero
+    r = score_masked(str(tmp_path), t, L + 'AT' * 340 + R, lo_hi=None)
+    assert r['S-len'] == 'NA' and r['mask_len_range'] == 'NA' and r['strict_pass'] is not True
+    r = score_masked(str(tmp_path / 'b'), t, L + 'AT' * 340 + R, lo_hi=('NA', 'NA'))
+    assert r['S-len'] == 'NA'
+
+def test_masked_flank_missing_fails(tmp_path, hetero):
+    L, R, t = hetero
+    r = score_masked(str(tmp_path), t, L[:6000] + rnd(1000, 78) + 'AT' * 300 + R)   # left flank replaced
+    assert r['S-len'] is False and 'mask_flank_missing' in r['note']
+
+def test_unmasked_or_other_source_unchanged(tmp_path, hetero):
+    L, R, t = hetero
+    cand = L + 'AT' * 340 + R
+    for i, (mask, src) in enumerate((('', 'read_adjudicated'), ('6990-7610', 'same_species'))):
+        r = score_masked(str(tmp_path / str(i)), t, cand, mask=mask, source=src)
+        assert r['S-len'] is False and r['len_delta'] == 80                      # raw rule
+        assert r.get('id_outmask', 'NA') == 'NA' and r.get('mask_seg_len', 'NA') == 'NA'

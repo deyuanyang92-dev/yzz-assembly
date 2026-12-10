@@ -65,3 +65,47 @@ def test_accuracy_mask_column(tmp_path):
         assert r1['masked_identity'] >= r0['masked_identity']
         assert r1['masked_identity'] == 1.0 and 'read_adj:ACC1' in r1['note'], r1
     assert acc.load_mask('1-3;10-12', base) == {1, 2, 10, 11}
+
+
+# ---- mask allele-length range (q05-q95 of read alleles between the mask's unique flanks) ------------------------------------------------
+def test_mask_len_range_and_table(tmp_path):
+    tmp = str(tmp_path)
+    L, R = rnd(3000, 41), rnd(3000, 42)
+    truth = L + 'AT' * 200 + R                       # mask 2990-3410
+    fq = tmp + '/r.fq'
+    for k, n in ((180, 10), (200, 30), (220, 10)):   # allele lengths 360 / 400 / 440 (+20 flank margin)
+        reads_from(L[1000:] + 'AT' * k + R[:2000], n, 4400 + 2 * k - 200, 50 + k, fq)
+    rng = ra.mask_len_range(truth, [(2990, 3410)], fq)
+    assert rng is not None and rng[0] is not None
+    d = rng[0]
+    assert d['n'] >= 30 and d['min'] <= d['q05'] <= d['median'] <= d['q95'] <= d['max']
+    assert 370 <= d['q05'] <= 400 <= d['q95'] <= 460 and d['median'] == 420, d
+    # too few reads -> None
+    one = tmp + '/one.fq'; open(one, 'w').write(''.join(open(fq).readlines()[:8]))
+    assert ra.mask_len_range(truth, [(2990, 3410)], one)[0] is None
+    # truth table update: new columns appended, only the run's row set, comments kept
+    tt = tmp + '/tt.tsv'
+    open(tt, 'w').write('# c\nrun\tlength\nA\t1\nB\t2\n')
+    lo, hi = ra.mask_len_cols(rng); ra.update_table(tt, 'B', {'mask_len_lo': lo, 'mask_len_hi': hi})
+    lines = open(tt).read().splitlines()
+    assert lines[0] == '# c' and lines[1] == 'run\tlength\tmask_len_lo\tmask_len_hi'
+    assert lines[2] == 'A\t1\t\t' and lines[3] == 'B\t2\t%d\t%d' % (d['q05'], d['q95'])
+    with pytest.raises(Exception): ra.update_table(tt, 'Z', {'mask_len_lo': '1'})
+
+def test_mask_len_only_cli(tmp_path):
+    import subprocess
+    tmp = str(tmp_path)
+    L, R = rnd(3000, 41), rnd(3000, 42)
+    truth = L + 'AT' * 200 + R
+    fq = tmp + '/r.fq'; reads_from(L[1000:] + 'AT' * 200 + R[:2000], 30, 4400, 9, fq)
+    fa(tmp + '/adj.fa', truth); open(tmp + '/adj.mask.bed', 'w').write('x\t2990\t3410\thet\n')
+    tt = tmp + '/tt.tsv'; open(tt, 'w').write('run\tmask\nR1\tadj.mask.bed\n')
+    p = subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), '..', 'bench', 'read_adjudicate.py'), '--mask-len-only',
+                        '--out', tmp + '/adj', '--reads', fq, '--table', tt, '--run', 'R1'], capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+    ml = [l.split('\t') for l in open(tmp + '/adj.mask_len.tsv').read().splitlines()]
+    assert ml[0][:4] == ['chrom', 'start', 'end', 'mask_len'] and ml[1][3] == '420' and ml[1][7] == '420'
+    row = open(tt).read().splitlines()[1].split('\t')
+    assert row[2:] == ['420', '420']
+    t = acc.read_truth(tt)['R1']
+    assert acc.load_mask_len(t, 1) == [(420, 420)]
