@@ -259,10 +259,16 @@ def _apply_core_notes(run, res: dict) -> None:
         run.status["evidence"]["dropped_tiny_circles"] = res["dropped_tiny_circles"]
 
 
+def _graph_cand(r):
+    """Candidate whose graph path describes replicon r in the GFA diagnostics: r.best, or its sDBG graph twin (arbitrate.graph_twin)."""
+    return getattr(r, "graph_cand", None) or r.best
+
+
 def _rep_dict(r, names=None, ing=None) -> dict:
     c = r.circ
-    segs = [f"{names[k]}{s}" for k, s in r.best.segs if names and k in names]
-    if len(segs) != len(r.best.segs):
+    gsegs = _graph_cand(r).segs
+    segs = [f"{names[k]}{s}" for k, s in gsegs if names and k in names]
+    if len(segs) != len(gsegs):
         segs = []
     return {"id": r.id, "segs": segs, "in_graph_path": int((ing or {}).get(r.id, 0)), "seq": r.best.seq, "length": r.best.length, "graph_length": int(getattr(r, "graph_length", r.best.length)), "role": r.role, "verdict": r.verdict, "reason": r.reason,
             "depth": round(r.depth, 2), "rel_copy": round(r.rel_copy, 3), "circular": c.circular,
@@ -391,9 +397,17 @@ def _core(run: Run, reads: str, assembler: str, comps_cache: dict, outjson: Path
             for q in r.best.repeat_fill:
                 r.variants.append(_repeat_variant(q))
         try:                                          # GFA is a diagnostic output: a failure here never fails the assembly
+            twins = {}
+            for r in reps:                            # D-arb winner from seed / flye has no sDBG path: borrow the path of the same molecule
+                tw, tc = arb.graph_twin(r.best, cands, p)
+                if tw is not None:
+                    r.graph_cand = tw
+                    twins[r.id] = {"cand": tw.id, "contain": round(tc, 3)}
+            if twins and arb_info is not None:
+                arb_info["graph_twin"] = twins
             from mtasm.export import writer as _w
             rn = _w.unit_names([(r.verdict, r.reason) for r in reps], run.prefix)
-            gi = sg.export_graph(results, wd / "graph", {k for r in reps for k, _ in r.best.segs}, reps, max_bases=_w.GFA_MAX_BASES,
+            gi = sg.export_graph(results, wd / "graph", {k for r in reps for k, _ in _graph_cand(r).segs}, reps, max_bases=_w.GFA_MAX_BASES,
                                  rep_names=rn)
             names, ing, gi_rows = gi["names"], gi["in_graph"], gi["rows"]
             graph = {"written": True, "reason": gi["reason"], "stats": gi["stats"], "files": gi["files"]}
@@ -401,7 +415,7 @@ def _core(run: Run, reads: str, assembler: str, comps_cache: dict, outjson: Path
             graph = {"written": False, "reason": f"error: {e}"}
         finals: list = []
         for r in reps:
-            r.graph_length = r.best.length            # length of the path as spelled in the (pre-polish) graph
+            r.graph_length = _graph_cand(r).length    # length of the path as spelled in the (pre-polish) graph
         with prof.seg("core.polish"):                 # A1: all replicons polished together, reads assigned to the best-matching one
             pol = pl.polish_all({str(i): r.best.seq for i, r in enumerate(reps)}, reads, p, wd, **_polish_args(dec, reps))
         for i, r in enumerate(reps):                  # canon (COX1 start); evidence is not recomputed here

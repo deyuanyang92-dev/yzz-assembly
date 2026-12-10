@@ -667,7 +667,7 @@ def export_graph(results, out_dir, mt_keys: set, reps: list, max_bases: int | No
     visits: dict = {}
     onpath: dict = {}
     for i, r in enumerate(reps, 1):
-        b = r.best
+        b = getattr(r, "graph_cand", None) or r.best              # graph twin of a seed / flye winner (core.arbitrate.graph_twin)
         segs = tr(b)
         nm = rep_names[i - 1] if rep_names and i <= len(rep_names) and rep_names[i - 1] else f"mt{i}"
         ing = path_in_graph(segs, eset, r.verdict == "circle")       # a circle also needs the closing edge last -> first
