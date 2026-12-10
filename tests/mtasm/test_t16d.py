@@ -52,13 +52,34 @@ def test_want_walk_trigger():
 
 
 def test_want_walk_nobait_needs_no_next_bait(tmp_path, monkeypatch):
-    # integ_r1: a non-empty next sDBG bait never triggers walking under the default trigger, even if it does not grow
-    q = Params()
+    # integ_r1: under "nobait" a non-empty next sDBG bait never triggers walking, even if it does not grow
+    q = replace(Params(), recruit_walk_trigger="nobait")
     nxt = tmp_path / "n.fa"
     nxt.write_text(">n\nACGT\n")
     monkeypatch.setattr(rc, "seed_nonredundant", lambda f: 900)
     assert not rc._want_walk(str(nxt), 1000, 3.0, 3.0, q)                                      # bait exists (<= 1.2x), shallow
     assert rc._want_walk(str(nxt), 1000, 3.0, 3.0, replace(q, recruit_walk_trigger="spec"))
+
+
+def test_want_walk_short_stuck_fragment(tmp_path, monkeypatch):
+    # integ_r1 default "short": a stagnant bait walks only while the largest bait so far is < recruit_walk_short_bp
+    q = Params()
+    assert q.recruit_walk_trigger == "short" and q.recruit_walk_short_bp == 8000
+    nxt = tmp_path / "n.fa"
+    nxt.write_text(">n\nACGT\n")
+    size = {"v": 1428}
+    monkeypatch.setattr(rc, "seed_nonredundant", lambda f: size["v"])
+    assert rc._want_walk(str(nxt), 1327, 16.8, 3.0, q)                     # spike 3x: 1.3 kb bait stuck -> walk
+    assert rc._want_walk(str(nxt), 1327, 30.0, 30.0, q)                    # deep too: depth is irrelevant for a stuck fragment
+    size["v"] = 15235
+    assert not rc._want_walk(str(nxt), 13552, 6.6, 6.0, q)                 # ERR14209174: near-full 13.5 kb bait -> no walk
+    size["v"] = 14224
+    assert not rc._want_walk(str(nxt), 13052, 70.0, 77.0, q)               # ERR13725951_4g
+    size["v"] = 6000
+    assert not rc._want_walk(str(nxt), 6863, 11.4, 7.0, q, best=9228)      # q22 5x round 2: an earlier bait was >= 8 kb
+    size["v"] = 4000
+    assert not rc._want_walk(str(nxt), 2000, 5.0, 5.0, q)                  # growing (> 1.2x) -> keep the sDBG bait
+    assert not rc._want_walk(None, 1000, 30.0, 30.0, q)                    # no bait but deep -> no walk (clause a)
 
 
 @need_mm2

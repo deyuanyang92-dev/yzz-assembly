@@ -50,10 +50,13 @@ class Params:
     recruit_walk_rounds: int = 6
     recruit_walk_ratio: float = 1.2
     recruit_walk_depth: float = 8.0
-    # integ_r1: "nobait" (default) = walk only when the sDBG gives no next bait AND depth < recruit_walk_depth; "spec" = the
-    # original t16d OR rule (ran away on ERR13725951_4g / ERR14209174).  recruit_walk_max_bp: stop the walk and keep the
-    # previous round when the walk bait estimate exceeds this (runaway into nuclear repeats; 0 = off).
-    recruit_walk_trigger: str = "nobait"
+    # integ_r1: "short" (default) = walk when the sDBG gives no next bait AND depth < recruit_walk_depth, or when the next
+    # bait does not grow AND the largest bait so far is < recruit_walk_short_bp (stuck on a fragment, spike/q22 3x);
+    # "nobait" = the first clause only; "spec" = the original t16d OR rule (ran away from near-full 13 kb baits on
+    # ERR13725951_4g / ERR14209174).  recruit_walk_max_bp: stop the walk and keep the previous round when the walk bait
+    # estimate exceeds this (runaway into nuclear repeats; 0 = off).
+    recruit_walk_trigger: str = "short"
+    recruit_walk_short_bp: int = 8000
     recruit_walk_max_bp: int = 60_000
 
     # --- S8 front end: sample / seed ---
@@ -365,7 +368,7 @@ STAGE_OWN_FIELDS: dict = {
         # reads/recruit.py
         "map_preset", "recruit_w", "recruit_rounds", "recruit_min_block", "recruit_min_identity", "recruit_cover_frac",
         "recruit_end_slack", "recruit_short_frac", "max_depth", "target_depth", "min_depth",
-        "recruit_walk_rounds", "recruit_walk_ratio", "recruit_walk_depth", "recruit_walk_trigger", "recruit_walk_max_bp",
+        "recruit_walk_rounds", "recruit_walk_ratio", "recruit_walk_depth", "recruit_walk_trigger", "recruit_walk_short_bp", "recruit_walk_max_bp",
         "norm_mode", "norm_end_keep", "norm_end_cap_mult", "norm_window", "norm_end_depth_window",
         # P1 escalation (pipeline.run_reads, reads/recruit.py recruit_more)
         "escalate_depth", "escalate_pre_depth", "escalate_mult", "escalate_steps", "max_input_bases_cap", "syncasm_escalate_max_bases",

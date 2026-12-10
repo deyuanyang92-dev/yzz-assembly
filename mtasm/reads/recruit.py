@@ -315,19 +315,26 @@ def _walk_bait(seed_bait, rec_fq, out) -> str:
     return str(out)
 
 
-def _want_walk(nxt, nr: int, depth: float, cov_depth: float, p: Params) -> bool:
-    """LC2 trigger.  recruit_walk_trigger="nobait" (default, integ_r1): walk only when the sDBG gives NO next bait (no
-    gene-bearing candidate) AND the recruit depth (min of bases / bait and the local seed-window depth) is <
-    recruit_walk_depth.  "spec" = the original t16d rule: next bait <= recruit_walk_ratio x the current bait (no bait = 0)
-    OR depth < recruit_walk_depth; it walked away into nuclear repeats on ERR13725951_4g (depth 76, 156 -> 52870 reads)
-    and ERR14209174 (10306 reads) in integ_r1."""
+def _want_walk(nxt, nr: int, depth: float, cov_depth: float, p: Params, best: int = 0) -> bool:
+    """LC2 trigger.  recruit_walk_trigger="short" (default, integ_r1): walk when
+      (a) the sDBG gives NO next bait (no gene-bearing candidate) AND the recruit depth (min of bases / bait and the local
+          seed-window depth) is < recruit_walk_depth, or
+      (b) the next bait does not grow (<= recruit_walk_ratio x the current bait) AND the largest bait so far (best, else nr)
+          is < recruit_walk_short_bp, i.e. the sDBG is stuck on a fragment far shorter than any metazoan mt (spike/q22 3x:
+          1.3-2 kb baits; t16d walked them to a full circle).
+    "nobait" = (a) only.  "spec" = the original t16d rule: next bait <= recruit_walk_ratio x the current bait (no bait = 0)
+    OR depth < recruit_walk_depth; it walked away into nuclear repeats from near-full-length baits on ERR13725951_4g
+    (13 kb bait, depth 76, 156 -> 52870 reads) and ERR14209174 (13.5 kb bait, 10306 reads) in integ_r1."""
     if p.recruit_walk_rounds <= 0:
         return False
     nb = seed_nonredundant(nxt) if nxt else 0
     d = min(depth, cov_depth) if cov_depth > 0 else depth
     if p.recruit_walk_trigger == "spec":
         return nb <= p.recruit_walk_ratio * nr or d < p.recruit_walk_depth
-    return nb == 0 and d < p.recruit_walk_depth
+    if nb == 0 and d < p.recruit_walk_depth:
+        return True
+    return (p.recruit_walk_trigger == "short" and nb > 0 and nb <= p.recruit_walk_ratio * nr
+            and max(best, nr) < p.recruit_walk_short_bp)
 
 
 def recruit(reads, bait_fa, p: Params, wd, check=None) -> RecruitResult:
@@ -346,6 +353,7 @@ def recruit(reads, bait_fa, p: Params, wd, check=None) -> RecruitResult:
     walking = False
     limit = max(1, p.recruit_rounds)
     nr = 0
+    best_nr = 0
     rnd = 0
     while rnd < limit:
         with prof.seg("recruit.minimap2_filter"):
@@ -371,6 +379,7 @@ def recruit(reads, bait_fa, p: Params, wd, check=None) -> RecruitResult:
             bait_bp = nr_w
         else:
             nr = seed_nonredundant(bait_fa)
+            best_nr = max(best_nr, nr)
             kept, depth, sub, end_depth = normalise(got, nr, p, hits=hits)
             res.end_depth_raw = end_depth
             bait_bp = nr
@@ -387,7 +396,7 @@ def recruit(reads, bait_fa, p: Params, wd, check=None) -> RecruitResult:
         if closed:
             res.closed = True
             break
-        if not walking and _want_walk(nxt, nr, depth, res.cov_depth, p):
+        if not walking and _want_walk(nxt, nr, depth, res.cov_depth, p, best=best_nr):
             walking = True
             limit = max(limit, p.recruit_walk_rounds)
         if walking:
